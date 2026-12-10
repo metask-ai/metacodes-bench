@@ -45,7 +45,7 @@ version, and uses only result fields. Keep the API key out of the export and
 Bench configuration. Use an export licensed for the audience of your Bench
 instance. The index uses the source's benchmark versions and has its own view.
 
-Outcomes follow [doc/BENCHMARKS.md](../../../doc/BENCHMARKS.md): `invalid`
+Outcomes follow [doc/BENCHMARKS.md](https://github.com/metask-ai/metacodes/blob/main/doc/BENCHMARKS.md): `invalid`
 (verifier timeout, provider or environment failure, no reward) stays out of
 the pass rate; `agent 超时` counts as a failure. `空回复结束` marks a trial
 metacodes ended on a reply with no text and no tool call.

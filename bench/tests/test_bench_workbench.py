@@ -1993,7 +1993,7 @@ class LayeringTest(unittest.TestCase):
 
     def test_the_package_definition_lists_every_python_package(self):
         package = self.HARBOR.parent
-        listed = re.search(r'^packages = \[(.*?)\]', (package / 'pyproject.toml').read_text(encoding='utf-8'),
+        listed = re.search(r'^packages = \[(.*?)\]', (package.parent / 'pyproject.toml').read_text(encoding='utf-8'),
                            re.S | re.M).group(1)
         on_disk = {'.'.join(('bench',) + init.parent.relative_to(package).parts)
                    for init in package.rglob('__init__.py')

@@ -1,18 +1,24 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "metacodes-bench"
 dynamic = ["version"]
-description = "Bench workbench for evaluating metacodes release bundles and other coding agents"
+description = "Bench workbench for evaluating AgentCore bundles and coding agents"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
+
+[project.urls]
+Homepage = "https://github.com/metask-ai/metacodes-bench"
+Repository = "https://github.com/metask-ai/metacodes-bench"
 
 [project.scripts]
 metacodes-bench = "bench.harbor.cli:entry"
 
 [tool.setuptools]
-package-dir = { "bench" = "." }
 include-package-data = false
 packages = [
   "bench",

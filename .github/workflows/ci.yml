@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Install linters
+        run: python3 -m pip install -r requirements-lint.txt
+      - name: Lint Python and workflows
+        run: |
+          ruff check .
+          actionlint .github/workflows/ci.yml
+          git diff --check
+
+  test:
+    name: Bench (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      PYTHON: ${{ matrix.runner == 'windows-latest' && 'python' || 'python3' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Normalize Windows checkout
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          git config core.autocrlf false && git rm -q --cached -r . && git reset -q --hard || exit /b 1
+          git ls-files --eol | findstr /R "w/crlf w/mixed" && exit /b 1
+          exit /b 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Verify standalone package install
+        shell: bash
+        run: |
+          "$PYTHON" -m pip install --no-deps --target "$RUNNER_TEMP/bench-site" .
+          PYTHONPATH="$RUNNER_TEMP/bench-site" "$PYTHON" -c "import bench, bench.harbor.cli; print(bench.VERSION)"
+      - name: Bench unit suites
+        shell: bash
+        run: '"$PYTHON" bench/tests/run.py --jobs 4 -v'
+      - name: Bench CLI smoke and black-box feature contract
+        if: runner.os != 'Windows'
+        shell: bash
+        run: '"$PYTHON" bench/bench_cli_smoke.py'

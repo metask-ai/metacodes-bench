@@ -24,6 +24,7 @@ RELEASE_PIN = REPO / 'bench/tests/fixtures/metacodes-release.json'
 sys.path.insert(0, str(REPO))
 from bench.harbor.bench.runner import RunManager, atomic_json  # noqa: E402
 from bench.harbor.bench.share import manager_identity, peer_key  # noqa: E402
+from bench.harbor.command import ADVANCED_FEATURES  # noqa: E402
 from bench.tests.test_bench_workbench import RotatingGateway, fixture, wait_run, wait_status  # noqa: E402
 
 # A service from before the login was dropped, in a separate process: the
@@ -104,13 +105,27 @@ def pinned_bundle(cache):
 
 def install_package(root):
     source = root / 'source'
-    shutil.copytree(REPO / 'bench', source, ignore=shutil.ignore_patterns('__pycache__', 'build', '*.egg-info'))
+    source.mkdir()
+    for name in ('pyproject.toml', 'README.md', 'LICENSE'):
+        shutil.copy2(REPO / name, source / name)
+    shutil.copytree(REPO / 'bench', source / 'bench',
+                    ignore=shutil.ignore_patterns('__pycache__', 'build', '*.egg-info'))
     target = root / 'site'
     subprocess.run([sys.executable, '-m', 'pip', 'install', '--quiet', '--no-deps', '--target', str(target),
                     str(source)], check=True, timeout=600)
     command = target / 'bin/metacodes-bench'
     assert command.is_file() and (target / 'bench/harbor/cli.py').is_file(), 'pip >= 21.3 is required'
     return target, command
+
+
+def check_advanced_features(binary, root):
+    for name, entry in ADVANCED_FEATURES.items():
+        flag = entry['flag']
+        p = subprocess.run([str(binary), flag, '--version'], cwd=root, capture_output=True, text=True, timeout=15)
+        assert p.returncode == 0, (name, flag, p.returncode, p.stdout, p.stderr)
+    for bad in ('--not-a-real-bench-feature', '--preview=not_a_real_bench_feature'):
+        p = subprocess.run([str(binary), bad, '--version'], cwd=root, capture_output=True, text=True, timeout=15)
+        assert p.returncode != 0, (bad, p.returncode, p.stdout, p.stderr)
 
 
 def check_shared_models(bench, binary, root, config, binary_dir, site):
@@ -354,6 +369,7 @@ def main():
                         os.kill(record['pid'], signal.SIGTERM)
                     except ProcessLookupError:
                         pass
+        check_advanced_features(native, root)
         check_shared_models(bench, native, root, config, binary_dir, site)
     return 0
 

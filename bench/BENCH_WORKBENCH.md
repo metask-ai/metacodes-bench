@@ -11,8 +11,8 @@ Another machine can run the trials as a Bench node driven over SSH (see
 [Bench nodes](#bench-nodes)).
 
 ```sh
-python3 -m pip install "git+https://github.com/metask-ai/metacodes.git#subdirectory=bench"
-python3 -m pip install ./bench           # from a checkout (pip 21.3 or newer)
+python3 -m pip install "git+https://github.com/metask-ai/metacodes-bench.git"
+python3 -m pip install .                 # from a checkout (pip 21.3 or newer)
 python3 -m bench                         # the same command without installing
 ```
 
@@ -934,7 +934,7 @@ usable. Readiness probes are cached for 15 seconds.
 For ordinary conversations and Bench runs started independently on a node,
 the manager can keep a certificate-verified HTTPS model connection open between runs with
 `metacodes-bench share --executor NAME --peer-env FILE`.
-[Pairing a node](../doc/PROVIDERS.md#using-a-managers-login-on-an-ssh-node)
+[Pairing a node](https://github.com/metask-ai/metacodes/blob/main/doc/PROVIDERS.md#using-a-managers-login-on-an-ssh-node)
 also covers the node's provider setup and stopping the share.
 
 A workbench drives an SSH executor the way an editor drives a remote host: it
@@ -2730,15 +2730,15 @@ exit status, and supports cancellation without making paid requests.
 
 ## Code layout
 
-`bench/` is the installable package (`bench/pyproject.toml`, command
-`metacodes-bench`). It imports nothing from the rest of the repository, and
-nothing outside it imports or embeds its files
-(`scripts/tests/test_bench_boundary_discipline.py`, part of `gate:static`).
+`bench/` is the installable package (root `pyproject.toml`, command
+`metacodes-bench`). It is a standalone pure-Python package with no source
+dependency on `metask-ai/metacodes`.
 `bench/workbuddy/` pins the WorkBuddy-Bench fork, `bench/tests/run.py` runs the
 unit suites in parallel processes, and `bench/bench_cli_smoke.py` installs the
 package with pip into a temporary directory and drives it against the
 metacodes release pinned in `bench/tests/fixtures/metacodes-release.json`
-(`--bundle <dir>` for another one). The runtime and its two presentations are
+(`--bundle <dir>` for another one), including black-box verification of every
+`ADVANCED_FEATURES` CLI flag. The runtime and its two presentations are
 separate packages under `bench/harbor/`:
 
 | Layer | Files | Owns |

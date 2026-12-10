@@ -1,10 +1,10 @@
 {
-  "version": "0.15.0",
+  "version": "0.18.1",
   "url": "https://github.com/metask-ai/metacodes/releases/download/{version}/metacodes-{version}-{target}.tar.gz",
   "sha256": {
-    "aarch64-linux-gnu": "5754aaca7bf2df1ee8ac1b0f9a80b0e846cabab7aadb179bf83294c3c828077f",
-    "aarch64-macos": "0b172e3b25a533404c9d7bb9e2170813f628198a1415f6a82c467c6b20a0bbda",
-    "x86_64-linux-gnu": "e0ce28803d380c45fec99cf4f737a24b358d2dc5f829f412b26fbb321d5de917",
-    "x86_64-macos": "969ce9d4c0dd80d8e83c5ff2ef5c12257b0f86b9b552f05488e0a0b7eefcadf8"
+    "aarch64-linux-gnu": "7204a9b0453d0efecc740620198a3950700b1407947586ba67949ec5c7000803",
+    "aarch64-macos": "b2257752b5407585ba007a9a0e7361b84b69cdf22cf6631e66e85e06d6edc192",
+    "x86_64-linux-gnu": "e7c12744a20dd2eb4f03d275c183b4a0b6a14eac93a7dad565387153f48fe7a5",
+    "x86_64-macos": "ba9bfeb602250c3d7c0a0648c92a8a08706b261e6eea0212ff222b64147833e3"
   }
 }

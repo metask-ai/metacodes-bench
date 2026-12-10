@@ -18,13 +18,12 @@ WorkBuddy-Bench also runs on (`adapters/_workbuddy.py`).
 | `suites/` | benchmark catalog (categories, harbor-registry / harbor-local suites) |
 | `adapters/` | dataset adapters for harbor-local suites ([adapters/README.md](adapters/README.md)) |
 
-Contract tests: `bench/tests/test_harbor_adapter.py` (part of
-`zig build test:product`).
+Contract tests: `bench/tests/test_harbor_adapter.py` (`python3 bench/tests/run.py --jobs 4 -v`).
 
 ## What a trial does
 
 1. **Install.** The adapter uploads a Linux AgentCore or release-layout bundle
-   ([release/LAYOUT.md](../../release/LAYOUT.md): `bin/metacodes-runner`,
+   ([release/LAYOUT.md](https://github.com/metask-ai/metacodes/blob/main/release/LAYOUT.md): `bin/metacodes-runner`,
    ripgrep, TinyKG, both Lean kernels) to `/opt/metacodes` in the task
    container, checks the executable's SHA-256 against the host copy, and runs
    `metacodes-runner --version --json`. A task image whose C library the bundle
@@ -37,7 +36,7 @@ Contract tests: `bench/tests/test_harbor_adapter.py` (part of
    `--permission bypassPermissions`, and the instruction on stdin from an
    uploaded file. `HOME` is left alone: the task's own commands use it.
    TinyKG runs in the exclusive CLI mode on a fresh store in that state dir
-   ([doc/TINYKG_INTEGRATION.md](../../doc/TINYKG_INTEGRATION.md#runtime-modes)),
+   ([doc/TINYKG_INTEGRATION.md](https://github.com/metask-ai/metacodes/blob/main/doc/TINYKG_INTEGRATION.md#runtime-modes)),
    so no `kgd` service is started or left running into the verifier.
 3. **Collect.** The NDJSON output and stderr go straight to files in
    `/logs/agent` (no pipes: a process that outlives metacodes cannot hold the
@@ -79,7 +78,7 @@ PYTHONPATH=. harbor run \
 ```
 
 This spends provider money. Run it only with the user's explicit
-authorization ([AGENTS.md](../../AGENTS.md#definition-of-done)).
+authorization ([AGENTS.md](https://github.com/metask-ai/metacodes/blob/main/AGENTS.md#definition-of-done)).
 
 - `-m <provider>/<model>`: the part before the first `/` is passed as
   `--provider` (a built-in id or alias, or a provider defined in the native
@@ -88,7 +87,7 @@ authorization ([AGENTS.md](../../AGENTS.md#definition-of-done)).
   Written as the template `'NAME=${NAME}'` (single quotes), Harbor reads the
   value from its own environment, so the key is in neither the command line
   nor the saved job config. Pass the variable the provider reads
-  ([doc/LOCAL_CONFIG.md](../../doc/LOCAL_CONFIG.md#names-it-accepts)).
+  ([doc/LOCAL_CONFIG.md](https://github.com/metask-ai/metacodes/blob/main/doc/LOCAL_CONFIG.md#names-it-accepts)).
 
 Agent options (`--ak name=value`):
 
@@ -108,7 +107,7 @@ Agent options (`--ak name=value`):
 
 A provider metacodes has no profile for (an OpenAI-compatible relay, a
 self-hosted server) is a `custom_providers` entry
-([doc/PROVIDER_OFFER_ARCHITECTURE.md](../../doc/PROVIDER_OFFER_ARCHITECTURE.md#user-defined-providers)).
+([doc/PROVIDER_OFFER_ARCHITECTURE.md](https://github.com/metask-ai/metacodes/blob/main/doc/PROVIDER_OFFER_ARCHITECTURE.md#user-defined-providers)).
 The config names the variable the key is read from, never the key:
 
 ```json
