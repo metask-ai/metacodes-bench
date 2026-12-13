@@ -613,7 +613,7 @@ def classify(result: Optional[Dict[str, Any]], stop_reason: Optional[str]) -> Tu
     reward = number(rewards.get("reward")) if isinstance(rewards, dict) else None
 
     limit = agent_limit_cause(exc, message, stop_reason)
-    if limit and not (exc and (exc.startswith("Verifier") or "Environment" in exc or "Docker" in exc or "Build" in exc)):
+    if limit and not (exc and (exc.startswith("Verifier") or exc in PROVIDER_EXCEPTIONS or "Environment" in exc or "Docker" in exc or "Build" in exc)):
         if reward is not None:
             if reward >= 1:
                 return "pass", None

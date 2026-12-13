@@ -140,6 +140,7 @@ class ClassifyTest(unittest.TestCase):
             (res(0.0, "NonZeroAgentExitCodeError", "subtype=error_max_turns"), None, ("fail", "limit: max_turns")),
             (res(None, "NonZeroAgentExitCodeError", "exit 1"), "error_max_turns", ("timeout", "limit: max_turns")),
             (res(None, "ContextLengthExceededError", "prompt too long"), None, ("timeout", "limit: context_length")),
+            (res(None, "ApiRateLimitError", "429 too many requests"), "max_tokens", ("invalid", "provider: ApiRateLimitError")),
         ]
         for raw, stop, expected in limit_cases:
             with self.subTest(expected=expected, raw=raw, stop=stop):

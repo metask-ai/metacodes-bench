@@ -274,12 +274,14 @@ class MetacodesAgent(BaseInstalledAgent):
             environment,
             command=f"chmod 0444 {' '.join(shlex.quote(p) for p in readable)}",
         )
-        if self.skills_dir:
+        skills_dir = getattr(self, "skills_dir", None)
+        if skills_dir:
+            remote_skills = skills_dir.as_posix() if hasattr(skills_dir, "as_posix") else str(skills_dir)
             await self.exec_as_agent(
                 environment,
                 command=(
                     'mkdir -p "$HOME/.agents/skills" && '
-                    f'cp -r {shlex.quote(self.skills_dir)}/. "$HOME/.agents/skills/" 2>/dev/null || true'
+                    f'cp -r {shlex.quote(remote_skills)}/. "$HOME/.agents/skills/" 2>/dev/null || true'
                 ),
             )
         if self._teamwork:
