@@ -65,3 +65,34 @@ class UpstreamBenchTest(unittest.TestCase):
         grade(spec, "other", "answer", "today", lambda r: requests.append(r) or True)
         self.assertEqual([r["model"] for r in requests], ["other"] * 10)
         self.assertNotIn("reasoning_effort", requests[0])
+
+    def test_swe_atlas_dockerfile_clears_base_image_entrypoint(self):
+        import json
+        from bench.harbor.adapters import swe_atlas_aa as atlas
+
+        row = {
+            "task_id": "6905333b74f22949d97baa25",
+            "prompt": "Explain how k6 schedules VUs.",
+            "repository_url": "grafana/k6",
+            "repository_base_commit": "ddc3b0b1d23c128e34e2792fc9075f9126e32375",
+            "docker_image": "ghcr.io/scaleapi/swe-atlas:swe_atlas_QnA_grafana_k6_1.0",
+            "category": "Architecture",
+            "rubric": "[]",
+        }
+        payload = json.dumps([[row], {"model_id": "openai/gpt-6-luna"}]).encode("utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs = {}
+            for pin in (atlas.DATA, atlas.CONFIG, atlas.LICENSE, atlas.NOTICE):
+                path = root / pin.name
+                path.write_text("stub", encoding="utf-8")
+                inputs[pin.name] = path
+            scratch = root / "out"
+            scratch.mkdir()
+            with patch.object(atlas.shutil, "which", return_value="/usr/bin/uv"), \
+                 patch.object(atlas.subprocess, "check_output", return_value=payload):
+                atlas._build(inputs, scratch)
+            dockerfile = (scratch / row["task_id"] / "environment" / "Dockerfile").read_text(encoding="utf-8")
+            self.assertIn("FROM ghcr.io/scaleapi/swe-atlas:swe_atlas_QnA_grafana_k6_1.0\n", dockerfile)
+            self.assertIn("\nENTRYPOINT []\n", dockerfile)
+
