@@ -59,6 +59,23 @@ PROVIDER_EXCEPTIONS = frozenset(
     }
 )
 AGENT_TIMEOUT_EXCEPTIONS = frozenset({"AgentTimeoutError"})
+AGENT_LIMIT_EXCEPTIONS = frozenset({
+    "OutputTokenExceededError",
+    "MaxTurnsExceededError",
+    "ContextLengthExceededError",
+})
+NON_RETRYABLE_CAUSE_CODES = frozenset({
+    "provider:remote_compaction",
+    "provider:auth",
+    "provider:model_not_found",
+    "provider:unsupported_params",
+    "environment:gpu_runtime",
+    "environment:image_not_found",
+    "agent:unsupported_skills",
+    "agent:binary_incompatible",
+    "agent:install_failed",
+    "agent:capability_error",
+})
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]*$")
 MAX_JSON_BYTES = 64 * 1024 * 1024
@@ -451,6 +468,139 @@ def test_summary(verifier_dir: Path) -> Optional[Dict[str, Any]]:
 # ---------------------------------------------------------- classification
 
 
+def agent_limit_cause(exc: Optional[str], message: Optional[str], stop_reason: Optional[str]) -> Optional[str]:
+    if exc == "OutputTokenExceededError" or stop_reason in ("max_tokens", "output_token_limit"):
+        return "limit: output_tokens"
+    if exc == "MaxTurnsExceededError" or stop_reason in ("error_max_turns", "max_turns"):
+        return "limit: max_turns"
+    if exc == "ContextLengthExceededError" or stop_reason in ("context_length_exceeded", "context_window_exceeded"):
+        return "limit: context_length"
+    if isinstance(message, str) and message:
+        lower = message.lower()
+        if "error_max_turns" in lower or "reached max turns" in lower or "maximum turns" in lower:
+            return "limit: max_turns"
+        if "outputtokenexceedederror" in lower or "max output tokens" in lower or "output token limit" in lower or "exceeded max output" in lower:
+            return "limit: output_tokens"
+    return None
+
+
+def cause_code(status: str, cause: Optional[str]) -> Optional[str]:
+    if status in ("pass", "running"):
+        return None
+    if cause and cause.startswith("limit:"):
+        detail = cause.split(":", 1)[1].strip()
+        return f"limit:{detail}" if detail else "limit:unknown"
+    if status == "timeout":
+        return "timeout:agent"
+    if status in ("fail", "partial"):
+        return "fail:verifier" if status == "fail" else "partial:verifier"
+    raw = (cause or "").strip()
+    lower = raw.lower()
+    if not raw:
+        return "unknown"
+    if raw == "no reward":
+        return "verifier:no_reward"
+    if raw.startswith("verifier:"):
+        if "timeout" in lower:
+            return "verifier:timeout"
+        return "verifier:error"
+    if raw.startswith("provider:"):
+        if "remote_compaction" in lower or "/responses/compact" in lower:
+            return "provider:remote_compaction"
+        if "ratelimit" in lower or "usagelimit" in lower or "429" in lower:
+            return "provider:rate_limit"
+        if "overloaded" in lower or "529" in lower:
+            return "provider:overloaded"
+        if "internalserver" in lower or "5xx" in lower:
+            return "provider:server_error"
+        if "connection" in lower or "network" in lower:
+            return "provider:connection"
+        if "stalled" in lower:
+            return "provider:stalled"
+        if "authentication" in lower or "auth" in lower:
+            return "provider:auth"
+        if "modelnotfound" in lower or "resourcenotfound" in lower:
+            return "provider:model_not_found"
+        if "unsupportedmodelparameters" in lower:
+            return "provider:unsupported_params"
+        return "provider:api_error"
+    if raw.startswith("environment:"):
+        if "address pool" in lower:
+            return "environment:address_pool"
+        if "gpu_runtime" in lower or "gpu" in lower or "nvidia" in lower:
+            return "environment:gpu_runtime"
+        if "apt_mirror" in lower or "apt" in lower:
+            return "environment:apt_mirror"
+        if "image_not_found" in lower:
+            return "environment:image_not_found"
+        if "image_pull" in lower:
+            return "environment:image_pull"
+        if "docker compose" in lower:
+            return "environment:docker_compose"
+        return "environment:start_failed"
+    if raw.startswith("agent:"):
+        if "unsupported_skills" in lower or "skills" in lower:
+            return "agent:unsupported_skills"
+        if "binary_incompatible" in lower or "glibc" in lower:
+            return "agent:binary_incompatible"
+        if "install" in lower or "setup" in lower:
+            return "agent:install_failed"
+        if "capability" in lower:
+            return "agent:capability_error"
+        return "agent:error"
+    if raw == "execution" or raw.startswith("execution:"):
+        return "execution:interrupted"
+    return f"other:{raw}"
+
+
+def cause_retryable(cause: Optional[str]) -> bool:
+    code = cause_code("invalid", cause)
+    return code not in NON_RETRYABLE_CAUSE_CODES
+
+
+def _classify_message_cause(exc: str, message: str) -> Optional[str]:
+    lower = message.lower()
+    if "/responses/compact" in lower or "remote compaction" in lower:
+        return "provider: remote_compaction_unsupported"
+    if "all predefined address pools have been fully subnetted" in lower:
+        return "environment: docker address pool exhausted"
+    if (
+        "could not select device driver" in lower
+        or "libnvidia-ml" in lower
+        or "nvml:" in lower
+        or "nvidia-container-cli" in lower
+        or "unknown or invalid runtime name: nvidia" in lower
+    ):
+        return "environment: gpu_runtime"
+    if (
+        "doesn't support skills" in lower
+        or "does not support skills" in lower
+        or "unsupported capability: skills" in lower
+        or ("skills" in lower and "capability" in lower and "not supported" in lower)
+    ):
+        return "agent: unsupported_skills"
+    if "glibc_" in lower or "cannot execute binary file" in lower or "exec format error" in lower:
+        return "agent: binary_incompatible"
+    if (
+        "pull access denied" in lower
+        or "manifest unknown" in lower
+        or "repository does not exist" in lower
+    ):
+        return "environment: image_not_found"
+    if (
+        "error pulling image" in lower
+        or ("pull" in lower and any(tok in lower for tok in ("tls handshake timeout", "i/o timeout", "client.timeout", "connection reset by peer", "unexpected eof", "context deadline exceeded")))
+    ):
+        return "environment: image_pull_timeout"
+    if any(tok in lower for tok in ("apt-get", "apt_cache", "apt-cacher", ":3142")) and any(
+        tok in lower for tok in ("failed to fetch", "unable to locate package", "temporary failure resolving", "release file", "403", "500", "502", "503", "timed out")
+    ):
+        return "environment: apt_mirror"
+    if message.startswith("Docker compose command failed"):
+        return f"environment: docker compose ({exc})"
+    return None
+
+
 def classify(result: Optional[Dict[str, Any]], stop_reason: Optional[str]) -> Tuple[str, Optional[str]]:
     """(status, cause) of one trial from its Harbor result and metacodes' stop reason."""
 
@@ -462,16 +612,29 @@ def classify(result: Optional[Dict[str, Any]], stop_reason: Optional[str]) -> Tu
     rewards = (result.get("verifier_result") or {}).get("rewards") or {}
     reward = number(rewards.get("reward")) if isinstance(rewards, dict) else None
 
+    limit = agent_limit_cause(exc, message, stop_reason)
+    if limit and not (exc and (exc.startswith("Verifier") or exc in PROVIDER_EXCEPTIONS or "Environment" in exc or "Docker" in exc or "Build" in exc)):
+        if reward is not None:
+            if reward >= 1:
+                return "pass", None
+            if reward > 0:
+                return "partial", limit
+            return "fail", limit
+        return "timeout", limit
+
     if exc and exc not in AGENT_TIMEOUT_EXCEPTIONS:
         if exc.startswith("Verifier"):
             return "invalid", f"verifier: {exc}"
         if exc in PROVIDER_EXCEPTIONS or stop_reason == "api_error":
+            if isinstance(message, str) and ("/responses/compact" in message.lower() or "remote compaction" in message.lower()):
+                return "invalid", "provider: remote_compaction_unsupported"
             return "invalid", f"provider: {exc}"
         if isinstance(message, str):
-            if "all predefined address pools have been fully subnetted" in message:
-                return "invalid", "environment: docker address pool exhausted"
-            if message.startswith("Docker compose command failed"):
-                return "invalid", f"environment: docker compose ({exc})"
+            specific = _classify_message_cause(exc, message)
+            if specific:
+                return "invalid", specific
+        if exc in ("AgentCapabilityError", "AgentSetupError", "AgentInstallError"):
+            return "invalid", f"agent: {exc}"
         if "Environment" in exc or "Docker" in exc or "Build" in exc:
             return "invalid", f"environment: {exc}"
         return "invalid", exc
@@ -806,6 +969,19 @@ def verifier_errors(trial_dir: Path) -> List[str]:
     return sorted(set(VERIFIER_ERROR.findall(tail(trial_dir / "verifier" / "test-stdout.txt"))))[:5]
 
 
+def _agent_stop_reason(trial_dir: Path, result: Optional[Dict[str, Any]], agent: Dict[str, Any]) -> Optional[str]:
+    stop = agent.get("stop_reason") or teamwork_stop_reason(trial_dir)
+    if stop:
+        return stop
+    if isinstance(result, dict):
+        meta = (result.get("agent_result") or {}).get("metadata")
+        if isinstance(meta, dict):
+            sub = meta.get("subtype") or meta.get("stop_reason")
+            if isinstance(sub, str) and sub:
+                return sub
+    return None
+
+
 def trial_row(trial_dir: Path) -> Dict[str, Any]:
     """One trial's summary row (no trajectory)."""
 
@@ -813,7 +989,7 @@ def trial_row(trial_dir: Path) -> Dict[str, Any]:
     trajectory = read_json(trial_dir / "agent" / "trajectory.json")
     measured = execution_metrics(trial_dir)
     agent = measured["result"]
-    stop_reason = agent.get("stop_reason") or teamwork_stop_reason(trial_dir)
+    stop_reason = _agent_stop_reason(trial_dir, result, agent)
     status, cause = classify(result, stop_reason)
     result = result if isinstance(result, dict) else {}
     agent_result = result.get("agent_result") or {}
@@ -1147,13 +1323,27 @@ def summarize(rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
     rows = list(rows)
     counts = {status: 0 for status in STATUSES}
     causes: Dict[str, int] = {}
+    invalid_details: Dict[str, int] = {}
+    failure_causes: Dict[str, int] = {}
+    retryable_invalid = 0
+    deterministic_invalid = 0
     empty_final = sum(1 for row in rows if row.get("empty_final"))
     budget_exhausted = sum(1 for row in rows if row.get("stop_reason") == "teamwork_budget_exhausted")
     for row in rows:
-        counts[row["status"]] += 1
-        if row["status"] == "invalid":
+        status = row["status"]
+        counts[status] += 1
+        code = cause_code(status, row.get("cause"))
+        if code:
+            failure_causes[code] = failure_causes.get(code, 0) + 1
+        if status == "invalid":
             key = (row["cause"] or "unknown").split(":")[0]
             causes[key] = causes.get(key, 0) + 1
+            if code:
+                invalid_details[code] = invalid_details.get(code, 0) + 1
+            if cause_retryable(row.get("cause")):
+                retryable_invalid += 1
+            else:
+                deterministic_invalid += 1
     valid = sum(counts[status] for status in VALID)
     rewards = [row["reward"] for row in rows if row["status"] in VALID and row["reward"] is not None]
     utilities = [row["utility"] for row in rows if row["status"] in VALID and row.get("utility") is not None]
@@ -1180,6 +1370,10 @@ def summarize(rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
         "trials": len(rows),
         "counts": counts,
         "invalid_causes": causes,
+        "invalid_cause_details": invalid_details,
+        "failure_causes": failure_causes,
+        "retryable_invalid": retryable_invalid,
+        "deterministic_invalid": deterministic_invalid,
         "empty_final": empty_final,
         "budget_exhausted": budget_exhausted,
         "valid": valid,
@@ -1579,10 +1773,27 @@ def merge_summaries(summaries):
     result["service_requests"] = sum_paired("service_requests", "request_service_errors", "requests")
     result["counts"] = {status: sum(s["counts"][status] for s in summaries) for status in STATUSES}
     causes: Dict[str, int] = {}
+    invalid_details: Dict[str, int] = {}
+    failure_causes: Dict[str, int] = {}
+    retryable_invalid = 0
+    deterministic_invalid = 0
     for s in summaries:
         for cause, n in (s.get("invalid_causes") or {}).items():
             causes[cause] = causes.get(cause, 0) + n
+        for code, n in (s.get("invalid_cause_details") or {}).items():
+            invalid_details[code] = invalid_details.get(code, 0) + n
+        for code, n in (s.get("failure_causes") or {}).items():
+            failure_causes[code] = failure_causes.get(code, 0) + n
+        if s.get("retryable_invalid") is not None:
+            retryable_invalid += s["retryable_invalid"]
+            deterministic_invalid += s.get("deterministic_invalid") or 0
+        else:
+            retryable_invalid += (s.get("counts") or {}).get("invalid", 0)
     result["invalid_causes"] = causes
+    result["invalid_cause_details"] = invalid_details
+    result["failure_causes"] = failure_causes
+    result["retryable_invalid"] = retryable_invalid
+    result["deterministic_invalid"] = deterministic_invalid
     result["provider_invalid_trials"] = sum(
         s["provider_invalid_trials"]
         if s.get("provider_invalid_trials") is not None

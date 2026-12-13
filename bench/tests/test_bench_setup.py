@@ -3330,10 +3330,12 @@ class NetworkSetupTest(SetupFixture):
         docker = [c[1] for c in self.calls("docker", "remote")]
         self.assertIn(["build", "-q", "-t", setup.APT_CACHE_NAME, "--build-arg", "MIRROR=http://mirrors.example", "-"], docker)
         started = next(c for c in docker if c[:2] == ["run", "-d"])
+        digest = setup.apt_cache_config_digest("http://mirrors.example")
         for flag in (["--restart", "unless-stopped"], ["--label", setup.APT_CACHE_LABEL + "=http://mirrors.example"],
+                     ["--label", setup.APT_CACHE_CONFIG_LABEL + "=" + digest],
                      ["-p", f"127.0.0.1:{port}:3142"], ["-v", setup.APT_CACHE_NAME + ":/var/cache/apt-cacher-ng"]):
             self.assertIn(flag, [started[i:i + 2] for i in range(len(started) - 1)])
-        os.environ["FAKE_DOCKER_INSPECT"] = "http://mirrors.example true"
+        os.environ["FAKE_DOCKER_INSPECT"] = f"http://mirrors.example {digest} true"
         again = setup.run_setup(self.config, "relay-4090")
         self.assertEqual(self.step(again, "apt_cache")["status"], "ok", self.step(again, "apt_cache"))
         self.assertEqual(len([c for c in self.calls("docker", "remote") if c[1][:1] == ["build"]]), 1)

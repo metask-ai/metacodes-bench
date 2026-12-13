@@ -68,13 +68,16 @@ CACHED_DOMAINS = (
     "objects.githubusercontent.com", "release-assets.githubusercontent.com",
     "huggingface.co", ".hf.co",
     "registry.npmjs.org", "registry.yarnpkg.com",
-    "proxy.golang.org", "sum.golang.org", "dl.google.com",
+    "proxy.golang.org", "sum.golang.org", "go.dev", "dl.google.com",
+    "storage.googleapis.com", "edgedl.me.gvt1.com",
+    "cdn.playwright.dev", "playwright.azureedge.net",
+    "playwright-akamai.azureedge.net", "playwright-verizon.azureedge.net",
     "repo.anaconda.com", "conda.anaconda.org",
-    "static.rust-lang.org", "index.crates.io", "static.crates.io",
-    ".astral.sh", "cloud.r-project.org", "nodejs.org", "downloads.claude.ai",
+    "static.rust-lang.org", "index.crates.io", "static.crates.io", "sh.rustup.rs",
+    ".astral.sh", "cloud.r-project.org", "nodejs.org", "deb.nodesource.com", "downloads.claude.ai",
     "registry-1.docker.io", "production.cloudflare.docker.com", "production.cloudfront.docker.com",
     ".r2.cloudflarestorage.com",
-    "ghcr.io", "pkg-containers.githubusercontent.com", ".quay.io", "registry.k8s.io", ".pkg.dev",
+    "ghcr.io", "ghcr.nju.edu.cn", "pkg-containers.githubusercontent.com", ".quay.io", "registry.k8s.io", ".pkg.dev",
 )
 BLOB_HOSTS = re.compile(r"^(production\.cloud(flare|front)\.docker\.com"
                         r"|docker-images-prod\.6aa30f8b08e16409b46e0173d6de2f56\.r2\.cloudflarestorage\.com"
@@ -116,7 +119,8 @@ maximum_object_size 32 GB
 maximum_object_size_in_memory 1 MB
 cache_replacement_policy heap LFUDA
 collapsed_forwarding on
-refresh_pattern -i ^https?://[^/]+/[^?]*\\.(whl|tar\\.gz|tgz|tar\\.bz2|tar\\.xz|zip|conda|deb|udeb|rpm|crate|jar|gem)$ 129600 100% 525600 override-expire override-lastmod ignore-reload ignore-no-store ignore-private
+refresh_pattern -i ^https?://[^/]+/[^?]*\\.(whl|tar\\.gz|tgz|tar\\.bz2|tar\\.xz|tar\\.zst|zip|7z|conda|deb|udeb|rpm|crate|jar|gem)$ 129600 100% 525600 override-expire override-lastmod ignore-reload ignore-no-store ignore-private
+refresh_pattern -i ^https?://[^/]+/v2/.+/blobs/sha256:[0-9a-f]{{64}}$ 129600 100% 525600 override-expire override-lastmod ignore-reload ignore-no-store ignore-private
 refresh_pattern -i ^https?://[^/]+/.*/@v/[^/]+\\.(info|mod|zip)$ 129600 100% 525600 override-expire override-lastmod ignore-reload ignore-no-store ignore-private
 refresh_pattern -i ^https?://[^/]+/.*/by-hash/ 129600 100% 525600 override-expire override-lastmod ignore-reload ignore-no-store ignore-private
 refresh_pattern ^https://downloads\\.claude\\.ai/claude-code-releases/[0-9]+\\.[0-9]+\\.[0-9]+[^/]*/ 129600 100% 525600 override-expire override-lastmod ignore-reload ignore-no-store ignore-private

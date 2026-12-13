@@ -98,6 +98,28 @@ class ClaudeCodeHarness(RelayRouted, ClaudeCode):
 
 class CodexHarness(RelayRouted, Codex):
     harness = "codex"
+    LOCAL_COMPACTION_PROVIDER = "bench_relay"
+
+    def _build_effective_config(self, openai_base_url: Optional[str] = None) -> dict[str, Any]:
+        config = super()._build_effective_config(openai_base_url)
+        provider_id = config.get("model_provider")
+        if provider_id in (None, "openai"):
+            provider_id = self.LOCAL_COMPACTION_PROVIDER
+            config["model_provider"] = provider_id
+            base_url = config.pop("openai_base_url", None) or openai_base_url
+            providers = config.setdefault("model_providers", {})
+            entry = providers.setdefault(provider_id, {})
+            entry.setdefault("name", "Bench Relay")
+            if base_url:
+                entry["base_url"] = base_url
+            entry.setdefault("env_key", "OPENAI_API_KEY")
+            entry.setdefault("wire_api", "responses")
+            entry.setdefault("capabilities", {})["remote_compaction"] = "unsupported"
+        else:
+            providers = config.get("model_providers")
+            if isinstance(providers, dict) and isinstance(providers.get(provider_id), dict):
+                providers[provider_id].setdefault("capabilities", {})["remote_compaction"] = "unsupported"
+        return config
 
 
 class PiHarness(RelayRouted, Pi):

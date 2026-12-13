@@ -396,7 +396,13 @@ class SshExecutor:
         return f"http://{self.metrics_bind}:{GATEWAY_STATS_PORT}"
 
     def gateway_domains(self) -> List[str]:
-        return gateway_domains(dict(self.container_mirrors))
+        hosts = list(gateway_domains(dict(self.container_mirrors)))
+        extra = ([self.ghcr_mirror] if self.ghcr_mirror else []) + list(self.docker_mirrors)
+        for entry in extra:
+            host = urlsplit(entry if "://" in entry else "https://" + entry).hostname
+            if host and not HOST_IP.fullmatch(host):
+                hosts.append(host.lower())
+        return list(dict.fromkeys(hosts))
 
     def gateway_value(self):
         peers = {key: value for key, value in (("serve_port", self.gateway_serve_port), ("parent", self.gateway_parent),
@@ -430,7 +436,11 @@ class SshExecutor:
         if "apt" in mirrors:
             main["configs"] = [{"source": "metacodes_apt_cache", "target": APT_CACHE_CONF}]
             overlay["configs"] = {"metacodes_apt_cache": {
-                "content": f'Acquire::http::Proxy "{self.apt_cache_url}";\n'}}
+                "content": (
+                    f'Acquire::http::Proxy "{self.apt_cache_url}";\n'
+                    'Acquire::http::Pipeline-Depth "0";\n'
+                    'Acquire::Retries "3";\n'
+                )}}
         return overlay
 
     def egress_value(self):

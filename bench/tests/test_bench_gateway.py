@@ -721,6 +721,22 @@ class GatewayOverlayTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "gateway 只能是布尔值"):
             executors.parse({**base, "gateway": "yes"})
 
+    def test_cached_domains_registry_mirrors_and_apt_pipeline_config(self):
+        for domain in ("storage.googleapis.com", "edgedl.me.gvt1.com", "cdn.playwright.dev", "ghcr.nju.edu.cn", "go.dev"):
+            self.assertIn(domain, gateway.CACHED_DOMAINS)
+        conf = gateway.squid_conf(Path("/s"), Path("/c"), 1024, 3128, 3130)
+        self.assertIn("/v2/.+/blobs/sha256:[0-9a-f]{64}$", conf)
+        relay = executors.parse({
+            "name": "relay", "kind": "ssh", "host": "10.0.0.1", "gateway": True,
+            "ghcr_mirror": "ghcr.nju.edu.cn", "docker_mirrors": ["https://mirror.example.com"],
+            "container_mirrors": {"apt": "http://mirrors.aliyun.com"},
+        })
+        self.assertEqual(relay.gateway_domains(), ["ghcr.nju.edu.cn", "mirror.example.com"])
+        overlay = relay.compose_overlay(cached=("apt",))
+        apt_conf = overlay["configs"]["metacodes_apt_cache"]["content"]
+        self.assertIn('Acquire::http::Pipeline-Depth "0";', apt_conf)
+        self.assertIn('Acquire::Retries "3";', apt_conf)
+
     def test_a_gateway_can_serve_peers_and_name_its_parent_and_siblings(self):
         base = {"name": "lan-b", "kind": "ssh", "host": "192.168.1.11"}
         peers = {"parent": "relay-4090", "siblings": ["lan-c", "lan-d"]}

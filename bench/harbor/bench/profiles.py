@@ -31,7 +31,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from bench.harbor import live_concurrency, suites
 from bench.harbor.command import (ADVANCED_FEATURES, DEFAULT_EXECUTABLE, bundle_version, check_bundle, checked_executable,
@@ -985,7 +985,7 @@ class ProfileManager:
             else:
                 item.pop("previous_runs", None)
             item.pop("resumed_runs", None)
-        for key in ("waiting", "auto_rerun", "auto_rerun_error", "cancel_requested", "pause_requested", "start_at",
+        for key in ("waiting", "auto_rerun", "auto_rerun_error", "auto_rerun_skipped", "cancel_requested", "pause_requested", "start_at",
                     "resume_stages", "concurrency", "pinned_concurrency"):
             item.pop(key, None)
         request = {key: value for key, value in item["request"].items() if key != "concurrency"}
@@ -1002,16 +1002,47 @@ class ProfileManager:
         if record["status"] not in PROFILE_ACTIVE:
             record.update(status="queued", cancel_requested=False, finished_at=None)
 
-    def invalid_tasks(self, run: str) -> List[str]:
+    def classify_invalid_tasks(self, run: str) -> Tuple[List[str], Dict[str, List[str]]]:
         receipt = data.read_json(self.runs.records / (run + ".json")) or {}
+        retryable: List[str] = []
+        skipped: Dict[str, List[str]] = {}
         if receipt.get("result_owner"):
             groups = (receipt.get("worker_summary") or {}).get("tasks") or {}
-            return sorted(task for task, summary in groups.items() if summary["counts"]["invalid"])
+            for task, summary in sorted(groups.items()):
+                if not summary["counts"]["invalid"]:
+                    continue
+                if summary.get("retryable_invalid") is None or summary["retryable_invalid"] > 0:
+                    retryable.append(task)
+                else:
+                    details = summary.get("invalid_cause_details") or {}
+                    code = next(iter(sorted(details, key=lambda k: (-details[k], k))), "deterministic")
+                    skipped.setdefault(code, []).append(task)
+            return retryable, skipped
         job_dir = self.runs.jobs_dir / run
         if not job_dir.is_dir():
-            return []
-        rows = data.job_view(job_dir)["rows"]
-        return sorted({row["task"] for row in rows if row["status"] == "invalid"})
+            return [], {}
+        by_task: Dict[str, List[Dict[str, Any]]] = {}
+        for row in data.job_view(job_dir)["rows"]:
+            if row["status"] == "invalid":
+                by_task.setdefault(row["task"], []).append(row)
+        for task, rows in sorted(by_task.items()):
+            if any(data.cause_retryable(row.get("cause")) for row in rows):
+                retryable.append(task)
+            else:
+                code = data.cause_code("invalid", rows[0].get("cause")) or "deterministic"
+                skipped.setdefault(code, []).append(task)
+        return retryable, skipped
+
+    def invalid_tasks(self, run: str) -> List[str]:
+        retryable, _ = self.classify_invalid_tasks(run)
+        return retryable
+
+    def deterministic_invalid_causes(self, run: str) -> Dict[str, int]:
+        try:
+            _, skipped = self.classify_invalid_tasks(run)
+        except Exception:
+            return {}
+        return {code: len(tasks) for code, tasks in sorted(skipped.items())}
 
     def queue_invalid_rerun(self, record: Dict[str, Any], item: Dict[str, Any]) -> None:
         next_round = item.get("auto_rerun", 0) + 1
@@ -1021,14 +1052,21 @@ class ProfileManager:
             return
         if not item.get("run") or not isinstance(item.get("request"), dict):
             return
+        run_name = item["run"]
         try:
-            tasks = self.invalid_tasks(item["run"])
+            tasks = self.invalid_tasks(run_name)
         except Exception as exc:
             item["auto_rerun_error"] = f"读取结果失败，没有自动重跑无效的题：{exc}"
             return
+        skipped = self.deterministic_invalid_causes(run_name)
         if tasks:
             self.prepare_requeue(record, item, tasks, resume=True)
             item["auto_rerun"] = next_round
+            if skipped:
+                item["auto_rerun_skipped"] = skipped
+            self.save(record)
+        elif skipped:
+            item["auto_rerun_skipped"] = skipped
             self.save(record)
 
     # -------------------------------------------------------------- scheduler

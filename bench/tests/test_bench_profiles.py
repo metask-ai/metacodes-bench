@@ -732,6 +732,40 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(self.manager.profiles.invalid_tasks('job-a'), ['fix-git'])
         self.assertEqual(self.manager.profiles.invalid_tasks('missing'), [])
 
+    def test_auto_rerun_skips_deterministic_failures_and_retries_only_transient_tasks(self):
+        job = self.manager.jobs_dir / 'job-mixed'
+        trials = (
+            ('task-transient', 'VerifierTimeoutError', 'verifier timed out'),
+            ('task-gpu', 'RuntimeError', 'could not select device driver nvidia with capabilities: [[gpu]]'),
+            ('task-skills', 'AgentCapabilityError', 'does not support skills'),
+            ('task-compact', 'NonZeroAgentExitCodeError', '404 /v1/responses/compact not found'),
+        )
+        for task, exc, msg in trials:
+            _write(job / (task + '__x') / 'config.json', {})
+            _write(job / (task + '__x') / 'result.json', {
+                'task_name': 'terminal-bench/' + task, 'started_at': '2026-11-16T00:00:00Z',
+                'finished_at': '2026-11-16T00:01:00Z',
+                'exception_info': {'exception_type': exc, 'exception_message': msg}})
+        _write(job / 'result.json', {'started_at': '2026-11-16T00:00:00Z', 'finished_at': '2026-11-16T00:01:00Z'})
+        retryable, deterministic = self.manager.profiles.classify_invalid_tasks('job-mixed')
+        self.assertEqual(retryable, ['task-transient'])
+        self.assertEqual(deterministic, {
+            'environment:gpu_runtime': ['task-gpu'],
+            'agent:unsupported_skills': ['task-skills'],
+            'provider:remote_compaction': ['task-compact'],
+        })
+        self.assertEqual(self.manager.profiles.invalid_tasks('job-mixed'), ['task-transient'])
+
+        job_det = self.manager.jobs_dir / 'job-det-only'
+        _write(job_det / 'task-gpu__x' / 'config.json', {})
+        _write(job_det / 'task-gpu__x' / 'result.json', {
+            'task_name': 'terminal-bench/task-gpu', 'started_at': '2026-11-16T00:00:00Z',
+            'finished_at': '2026-11-16T00:01:00Z',
+            'exception_info': {'exception_type': 'RuntimeError', 'exception_message': 'could not select device driver nvidia'}})
+        _write(job_det / 'result.json', {'started_at': '2026-11-16T00:00:00Z', 'finished_at': '2026-11-16T00:01:00Z'})
+        self.assertEqual(self.manager.profiles.invalid_tasks('job-det-only'), [])
+        self.assertEqual(self.manager.profiles.deterministic_invalid_causes('job-det-only'), {'environment:gpu_runtime': 1})
+
     def test_datasets_share_the_workbench_concurrency_in_turn(self):
         with patch.dict(os.environ, {'FAKE_BENCH_DELAY': '10'}):
             created = self.client.request('api/profiles/run', self.request(attempts=5))

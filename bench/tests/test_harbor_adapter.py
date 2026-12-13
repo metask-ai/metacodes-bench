@@ -685,5 +685,118 @@ class SmokeProviderTest(unittest.TestCase):
         self.assertEqual(provider["env_aliases"][0]["name"], sp.SMOKE_KEY_ENV)
 
 
+class CapabilitiesAndCompactionTest(unittest.TestCase):
+    def _stub_harbor(self):
+        import contextlib
+        import importlib
+        import sys
+        import types
+
+        @contextlib.contextmanager
+        def _cm():
+            names = (
+                "harbor", "harbor.agents", "harbor.agents.capabilities", "harbor.agents.installed",
+                "harbor.agents.installed.base", "harbor.agents.installed.claude_code",
+                "harbor.agents.installed.codex", "harbor.agents.installed.pi",
+                "harbor.environments", "harbor.environments.base",
+                "harbor.models", "harbor.models.agent", "harbor.models.agent.context",
+                "harbor.models.trajectories", "harbor.trial", "harbor.trial.queue",
+            )
+            modules = {name: types.ModuleType(name) for name in names}
+            modules["harbor.agents.capabilities"].AgentCapabilities = lambda **kw: types.SimpleNamespace(**kw)
+
+            class BaseInstalledAgent:
+                def __init__(self, logs_dir, *args, model_name=None, skills_dir=None, mcp_servers=None, config_source=None, **kwargs):
+                    self.logs_dir = Path(logs_dir)
+                    self.model_name = model_name
+                    self.skills_dir = skills_dir
+                    self.mcp_servers = mcp_servers or []
+                    self.config_source = config_source
+
+                async def exec_as_root(self, environment, command):
+                    return mock.MagicMock(return_code=0, stdout="", stderr="")
+
+                async def exec_as_agent(self, environment, command):
+                    return mock.MagicMock(return_code=0, stdout="", stderr="")
+
+            class FakeCodex(BaseInstalledAgent):
+                def _build_effective_config(self, openai_base_url=None):
+                    cfg = {"model_provider": "openai"}
+                    if openai_base_url:
+                        cfg["openai_base_url"] = openai_base_url
+                    return cfg
+
+            modules["harbor.agents.installed.base"].BaseInstalledAgent = BaseInstalledAgent
+            modules["harbor.agents.installed.base"].with_prompt_template = lambda f: f
+            modules["harbor.agents.installed.claude_code"].ClaudeCode = BaseInstalledAgent
+            modules["harbor.agents.installed.codex"].Codex = FakeCodex
+            modules["harbor.agents.installed.pi"].Pi = BaseInstalledAgent
+            modules["harbor.environments.base"].BaseEnvironment = object
+            modules["harbor.models.agent.context"].AgentContext = object
+            modules["harbor.trial.queue"].TrialQueue = type("TrialQueue", (), {})
+            for name in ("Agent", "FinalMetrics", "Observation", "ObservationResult", "Step", "ToolCall", "Trajectory"):
+                setattr(modules["harbor.models.trajectories"], name, type(name, (), {}))
+            saved = {k: sys.modules.pop(k, None) for k in ("bench.harbor.metacodes_agent", "bench.harbor.harnesses")}
+            try:
+                with mock.patch.dict(sys.modules, modules):
+                    agent_mod = importlib.import_module("bench.harbor.metacodes_agent")
+                    harness_mod = importlib.import_module("bench.harbor.harnesses")
+                    yield agent_mod, harness_mod
+            finally:
+                for k in ("bench.harbor.metacodes_agent", "bench.harbor.harnesses"):
+                    sys.modules.pop(k, None)
+                    if saved[k] is not None:
+                        sys.modules[k] = saved[k]
+
+        return _cm()
+
+    def test_metacodes_agent_declares_skills_and_installs_skills_dir(self):
+        import asyncio
+        from pathlib import PurePosixPath
+
+        with self._stub_harbor() as (agent_mod, _):
+            MetacodesAgent = agent_mod.MetacodesAgent
+            self.assertTrue(MetacodesAgent.capabilities.skills)
+            root = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, root, True)
+            bundle = _write_bundle(root / "bundle")
+            agent = MetacodesAgent(logs_dir=root / "logs", model_name="anthropic/claude-sonnet",
+                                   bundle=str(bundle), skills_dir=PurePosixPath("/workspace/task-skills"))
+            env = mock.AsyncMock()
+            env.exec.return_value = mock.MagicMock(return_code=0, stdout="", stderr="")
+            agent.exec_as_agent = mock.AsyncMock(return_value=mock.MagicMock(return_code=0, stdout="", stderr=""))
+            agent.exec_as_root = mock.AsyncMock(return_value=mock.MagicMock(return_code=0, stdout="", stderr=""))
+            asyncio.run(agent.run("solve it", env, mock.MagicMock()))
+            calls = [c.kwargs.get("command") or (c.args[0] if c.args else "") for c in agent.exec_as_agent.call_args_list]
+            self.assertTrue(any("$HOME/.agents/skills" in cmd and "/workspace/task-skills" in cmd for cmd in calls), calls)
+
+            bare = MetacodesAgent.__new__(MetacodesAgent)
+            bare.__dict__.update(
+                logs_dir=root / "logs2", mcp_servers=[], config_source=None, _flags=["--model", "m"],
+                _binary="/opt/metacodes/bin/metacodes-runner", _provider=None, _metrics_proxy=None,
+                _teamwork=False, _model_prices=None, _account_gateway=None,
+            )
+            bare.exec_as_agent = mock.AsyncMock(return_value=mock.MagicMock(return_code=0, stdout="", stderr=""))
+            bare.exec_as_root = mock.AsyncMock(return_value=mock.MagicMock(return_code=0, stdout="", stderr=""))
+            asyncio.run(bare.run("solve it", env, mock.MagicMock()))
+
+    def test_codex_harness_forces_local_compaction_provider(self):
+        with self._stub_harbor() as (_, harness_mod):
+            CodexHarness = harness_mod.CodexHarness
+            root = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, root, True)
+            ca = root / "ca.pem"
+            ca.write_text("PEM", encoding="utf-8")
+            harness = CodexHarness(logs_dir=root / "logs", model_name="openai/gpt-5", version="0.175.0",
+                                   metrics_proxy="http://127.0.0.1:4100", metrics_ca=str(ca))
+            cfg = harness._build_effective_config(openai_base_url="http://172.17.0.1:4100/v1")
+            self.assertEqual(cfg["model_provider"], "bench_relay")
+            provider = cfg["model_providers"]["bench_relay"]
+            self.assertEqual(provider["base_url"], "http://172.17.0.1:4100/v1")
+            self.assertEqual(provider["env_key"], "OPENAI_API_KEY")
+            self.assertEqual(provider["wire_api"], "responses")
+            self.assertEqual(provider["capabilities"]["remote_compaction"], "unsupported")
+
+
 if __name__ == "__main__":
     unittest.main()
