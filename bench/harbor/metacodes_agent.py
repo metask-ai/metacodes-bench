@@ -108,7 +108,7 @@ class MetacodesAgent(BaseInstalledAgent):
     # mcp_servers: tasks such as GAIA2 (CLI mode) expose their tools through MCP
     # servers, which the run config below forwards; Harbor refuses such tasks
     # unless the agent declares it.
-    capabilities = AgentCapabilities(atif=True, native_config=True, mcp_servers=True)
+    capabilities = AgentCapabilities(atif=True, native_config=True, mcp_servers=True, skills=True)
 
     def __init__(
         self,
@@ -274,6 +274,14 @@ class MetacodesAgent(BaseInstalledAgent):
             environment,
             command=f"chmod 0444 {' '.join(shlex.quote(p) for p in readable)}",
         )
+        if self.skills_dir:
+            await self.exec_as_agent(
+                environment,
+                command=(
+                    'mkdir -p "$HOME/.agents/skills" && '
+                    f'cp -r {shlex.quote(self.skills_dir)}/. "$HOME/.agents/skills/" 2>/dev/null || true'
+                ),
+            )
         if self._teamwork:
             script = cmd.teamwork_run_command(
                 state_dir=f"/tmp/metacodes-state-{trial}",

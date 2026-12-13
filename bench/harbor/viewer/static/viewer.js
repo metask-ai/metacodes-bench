@@ -169,8 +169,70 @@ function when(iso) {
   const d = new Date(iso);
   return isNaN(d) ? '—' : d.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
+const CAUSE_META = {
+  'limit:max_turns': { label: '达到最大轮数', status: 'limit', retryable: false, filter: 'fail' },
+  'limit:output_tokens': { label: '超输出上限', status: 'limit', retryable: false, filter: 'fail' },
+  'limit:context_length': { label: '超上下文上限', status: 'limit', retryable: false, filter: 'fail' },
+  'timeout:agent': { label: 'Agent 超时', status: 'timeout', retryable: false, filter: 'timeout' },
+  'fail:verifier': { label: '验证未通过', status: 'fail', retryable: false, filter: 'fail' },
+  'partial:verifier': { label: '部分通过', status: 'partial', retryable: false, filter: 'partial' },
+  'provider:rate_limit': { label: 'Provider 限流 (429)', status: 'invalid', retryable: true, filter: 'invalid' },
+  'provider:overloaded': { label: 'Provider 过载 (529)', status: 'invalid', retryable: true, filter: 'invalid' },
+  'provider:server_error': { label: 'Provider 服务错误 (5xx)', status: 'invalid', retryable: true, filter: 'invalid' },
+  'provider:connection': { label: 'Provider 连接中断', status: 'invalid', retryable: true, filter: 'invalid' },
+  'provider:stalled': { label: 'Provider 响应卡住', status: 'invalid', retryable: true, filter: 'invalid' },
+  'provider:api_error': { label: 'Provider 接口异常', status: 'invalid', retryable: true, filter: 'invalid' },
+  'provider:remote_compaction': { label: '远端压缩不支持', status: 'invalid', retryable: false, filter: 'invalid' },
+  'provider:auth': { label: 'Provider 鉴权失败', status: 'invalid', retryable: false, filter: 'invalid' },
+  'provider:model_not_found': { label: '模型/接口不存在', status: 'invalid', retryable: false, filter: 'invalid' },
+  'provider:unsupported_params': { label: '模型参数不支持', status: 'invalid', retryable: false, filter: 'invalid' },
+  'environment:gpu_runtime': { label: 'GPU 运行时不可用', status: 'invalid', retryable: false, filter: 'invalid' },
+  'environment:apt_mirror': { label: 'APT 源/缓存异常', status: 'invalid', retryable: true, filter: 'invalid' },
+  'environment:image_pull': { label: '镜像拉取超时/断连', status: 'invalid', retryable: true, filter: 'invalid' },
+  'environment:image_not_found': { label: '镜像不存在/无权限', status: 'invalid', retryable: false, filter: 'invalid' },
+  'environment:address_pool': { label: 'Docker 地址池耗尽', status: 'invalid', retryable: true, filter: 'invalid' },
+  'environment:docker_compose': { label: '容器编排启动失败', status: 'invalid', retryable: true, filter: 'invalid' },
+  'environment:start_failed': { label: '容器环境启动失败', status: 'invalid', retryable: true, filter: 'invalid' },
+  'agent:unsupported_skills': { label: 'Agent 未声明 skills 能力', status: 'invalid', retryable: false, filter: 'invalid' },
+  'agent:binary_incompatible': { label: '二进制/GLIBC 不兼容', status: 'invalid', retryable: false, filter: 'invalid' },
+  'agent:install_failed': { label: 'Agent 安装失败', status: 'invalid', retryable: false, filter: 'invalid' },
+  'agent:capability_error': { label: 'Agent 能力不匹配', status: 'invalid', retryable: false, filter: 'invalid' },
+  'agent:error': { label: 'Agent 执行器异常', status: 'invalid', retryable: true, filter: 'invalid' },
+  'verifier:timeout': { label: '验证器超时', status: 'invalid', retryable: true, filter: 'invalid' },
+  'verifier:error': { label: '验证器异常', status: 'invalid', retryable: true, filter: 'invalid' },
+  'verifier:no_reward': { label: '缺少评分输出', status: 'invalid', retryable: true, filter: 'invalid' },
+  'execution:interrupted': { label: '执行中断', status: 'invalid', retryable: true, filter: 'invalid' },
+};
+function normalizeCauseCode(raw) {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (CAUSE_META[s]) return s;
+  if (s.startsWith('limit:')) return 'limit:' + s.slice(6).trim();
+  if (s.startsWith('other:')) return s.slice(6).trim();
+  return s;
+}
+function causeMeta(code) {
+  const norm = normalizeCauseCode(code);
+  if (!norm) return { label: '未知原因', status: 'invalid', retryable: true, filter: 'invalid' };
+  return CAUSE_META[norm] || { label: norm, status: norm.startsWith('limit:') ? 'limit' : 'invalid', retryable: true, filter: 'invalid' };
+}
+function causeLabel(code) {
+  return causeMeta(code).label;
+}
+function formatTrialCause(cause) {
+  if (!cause) return null;
+  const norm = normalizeCauseCode(cause);
+  if (CAUSE_META[norm]) return CAUSE_META[norm].label;
+  return cause;
+}
 function badge(status, extra) {
-  return h('span', { class: 'badge s-' + status, title: extra || null, text: STATUS[status] || status });
+  const norm = normalizeCauseCode(extra);
+  let text = STATUS[status] || status;
+  if (norm && norm.startsWith('limit:')) {
+    const label = causeLabel(norm);
+    text = status === 'timeout' ? label : `${text} · ${label}`;
+  }
+  return h('span', { class: 'badge s-' + status, title: extra || null, text });
 }
 function outcomeBar(counts, total, big) {
   const bar = h('div', { class: 'outcome-bar' + (big ? ' big' : ''), role: 'img',
@@ -391,8 +453,52 @@ function overviewDiagMatch(p, model, diag) {
   return true;
 }
 function topInvalidCause(s) {
-  const entries = Object.entries(s?.invalid_causes || {}).sort((a, b) => b[1] - a[1]);
-  return entries[0] || null;
+  const details = s?.invalid_cause_details;
+  const source = details && Object.keys(details).length ? details : (s?.invalid_causes || {});
+  const entries = Object.entries(source).sort((a, b) => b[1] - a[1]);
+  if (!entries[0]) return null;
+  return [causeLabel(entries[0][0]), entries[0][1], entries[0][0]];
+}
+function failureBreakdownPanel(score, scopeLabel, onSelectFilter) {
+  if (!score) return null;
+  const raw = (score.failure_causes && Object.keys(score.failure_causes).length)
+    ? score.failure_causes
+    : ((score.invalid_cause_details && Object.keys(score.invalid_cause_details).length)
+      ? score.invalid_cause_details
+      : (score.invalid_causes || {}));
+  const entries = Object.entries(raw).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  if (!entries.length) return null;
+  const totalNonPass = entries.reduce((acc, [, n]) => acc + n, 0);
+  const invCount = score.counts?.invalid || 0;
+  const retryable = score.retryable_invalid;
+  const deterministic = score.deterministic_invalid;
+  const subParts = [scopeLabel || null, `非通过合计 ${int(totalNonPass)} 次`];
+  if (invCount > 0 && retryable != null && deterministic != null) {
+    subParts.push(`无效 ${int(invCount)}（瞬态可重跑 ${int(retryable)} · 确定性不重跑 ${int(deterministic)}）`);
+  }
+  const chips = entries.map(([code, count]) => {
+    const meta = causeMeta(code);
+    const kind = meta.status === 'limit'
+      ? '达到上限'
+      : meta.status === 'fail' || meta.status === 'partial'
+        ? '能力未达标'
+        : meta.status === 'timeout'
+          ? '运行超时'
+          : (meta.retryable ? '瞬态·可重跑' : '确定性·跳过重跑');
+    const cls = 'metric-chip ' + (meta.status === 'invalid' && !meta.retryable ? 'neg' : meta.status === 'limit' || meta.status === 'timeout' ? 'warn' : '');
+    const chip = h('span', {
+      class: cls.trim() + (onSelectFilter ? ' link' : ''),
+      title: `${code} · ${kind} · 占非通过 ${pct(count / totalNonPass, 1)}`,
+      onclick: onSelectFilter ? () => onSelectFilter(meta.filter) : null,
+    },
+      h('span', { text: meta.label }),
+      h('b', { text: int(count) }),
+      h('span', { class: 'faint mono', text: `${pct(count / totalNonPass, 0)} · ${kind}` }));
+    return chip;
+  });
+  return panel('失败与无效原因细分', subParts.filter(Boolean).join(' · '),
+    h('div', { class: 'panel-body' },
+      h('div', { class: 'metric-extras', style: 'margin-top:0' }, ...chips)));
 }
 function dominantWasteStatus(s) {
   const failCost = s?.cost_by_status?.fail ?? 0;
@@ -2625,6 +2731,11 @@ async function renderProfile(id) {
     return [
       profileSubnav(b, 'overview', groups),
       banner,
+      failureBreakdownPanel(scopedSummary, scopeLabel, (status) => {
+        state.profileStatus = status;
+        state.profileTab = 'tasks';
+        redraw();
+      }),
       aggGrid,
       toolHotspotPanel(scopedSummary, scopeLabel),
       suiteMatrixPanel,
@@ -2705,7 +2816,14 @@ async function renderProfileJobs(id) {
           : ITEM_STATUS[item.status] || item.status }),
         item.status === 'pending' && isFutureIso(item.start_at) ? h('span', { class: 'sub', text: '预约于 ' + when(item.start_at) }) : null,
         item.error ? h('span', { class: 'sub flag', text: item.error }) : null,
-        item.auto_rerun_error ? h('span', { class: 'sub flag', text: item.auto_rerun_error }) : null),
+        item.auto_rerun_error ? h('span', { class: 'sub flag', text: item.auto_rerun_error }) : null,
+        item.auto_rerun_skipped && Object.keys(item.auto_rerun_skipped).length
+          ? h('span', {
+              class: 'sub',
+              title: '确定性失败不会因自动重跑消失，已自动跳过以节省额度',
+              text: '已跳过确定性失败自动重跑：' + Object.entries(item.auto_rerun_skipped).map(([code, n]) => `${causeLabel(code)} ×${n}`).join('、'),
+            })
+          : null),
       h('td', { class: 'num', text: js ? `${js.trials - js.counts.running} / ${j.planned}` : `0 / ${(item.tasks || []).length * (item.attempts || 1)}` }),
       h('td', {}, js ? outcomeBar(js.counts, js.trials) : dash()),
       h('td', { class: 'num', text: js ? pct(js.first_pass_rate) : '—' }),
@@ -4394,7 +4512,7 @@ async function renderJob(name) {
           timeParts(r).map(([cls, v]) => v ? h('span', { class: cls, width: (100 * v / maxTime) + '%' }) : null));
         return h('tr', { class: 'link', onclick: () => { location.hash = `#/job/${encodeURIComponent(job.name)}/${encodeURIComponent(r.trial)}`; } },
           h('td', {}, h('span', { text: r.task }), h('span', { class: 'sub mono', text: `${r.first_attempt ? '首次执行' : '第 ' + r.attempt_number + ' 次'} · ${r.trial.split('__')[1] || ''}` })),
-          h('td', {}, badge(r.status, r.cause), r.cause ? h('span', { class: 'sub', text: r.cause }) : null),
+          h('td', {}, badge(r.status, r.cause), r.cause ? h('span', { class: 'sub', title: r.cause, text: formatTrialCause(r.cause) }) : null),
           h('td', { class: 'num' }, r.reward === null ? dash() : r.reward.toFixed(2)),
           h('td', { class: 'num' }, r.tests ? `${r.tests.passed}/${r.tests.total}` : dash()),
           h('td', {}, h('span', { text: r.stop_reason || '—' }), r.empty_final ? h('span', { class: 'sub flag', text: '空回复结束', title: '最后一条回复没有正文也没有工具调用，metacodes 把它当成了最终答案' }) : null, symptomFlags(r)),
@@ -4418,7 +4536,11 @@ async function renderJob(name) {
       h('div', { class: 'table-scroll' }, h('table', {}, h('thead', {}, head), tbody)), keys];
   });
   const csv = h('a', { class: 'button', href: withPrice('/api/job.csv?name=' + encodeURIComponent(job.name)), text: '下载 CSV' });
-  return h('div', {}, metrics, panel('概况', null, identity), panel('逐题结果', `${job.rows.length} 个 trial`, table, csv));
+  const breakdown = failureBreakdownPanel(job.summary, job.dataset || job.name, (status) => {
+    state.jobFilter = status;
+    redraw();
+  });
+  return h('div', {}, metrics, breakdown, panel('概况', null, identity), panel('逐题结果', `${job.rows.length} 个 trial`, table, csv));
 }
 
 // ------------------------------------------------------------ trial

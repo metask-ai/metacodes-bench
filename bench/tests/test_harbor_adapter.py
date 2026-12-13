@@ -685,5 +685,44 @@ class SmokeProviderTest(unittest.TestCase):
         self.assertEqual(provider["env_aliases"][0]["name"], sp.SMOKE_KEY_ENV)
 
 
+class CapabilitiesAndCompactionTest(unittest.TestCase):
+    def test_metacodes_agent_declares_skills_and_installs_skills_dir(self):
+        import asyncio
+        from bench.harbor.metacodes_agent import MetacodesAgent
+
+        self.assertTrue(MetacodesAgent.capabilities.skills)
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        bundle = _write_bundle(root / "bundle")
+        agent = MetacodesAgent(logs_dir=root / "logs", model_name="anthropic/claude-sonnet",
+                               bundle=str(bundle), skills_dir="/workspace/task-skills")
+        env = mock.AsyncMock()
+        env.exec.return_value = mock.MagicMock(return_code=0, stdout="", stderr="")
+        agent._ensure_binary = mock.AsyncMock()
+        agent._run_metacodes = mock.AsyncMock()
+        agent.exec_as_agent = mock.AsyncMock(return_value=mock.MagicMock(return_code=0, stdout="", stderr=""))
+        agent.exec_as_root = mock.AsyncMock(return_value=mock.MagicMock(return_code=0, stdout="", stderr=""))
+        asyncio.run(agent.run("solve it", env, mock.MagicMock()))
+        calls = [c.kwargs.get("command") or (c.args[0] if c.args else "") for c in agent.exec_as_agent.call_args_list]
+        self.assertTrue(any("$HOME/.agents/skills" in cmd and "/workspace/task-skills" in cmd for cmd in calls), calls)
+
+    def test_codex_harness_forces_local_compaction_provider(self):
+        from bench.harbor.harnesses import CodexHarness
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        ca = root / "ca.pem"
+        ca.write_text("PEM", encoding="utf-8")
+        harness = CodexHarness(logs_dir=root / "logs", model_name="openai/gpt-5", version="0.175.0",
+                               metrics_proxy="http://127.0.0.1:4100", metrics_ca=str(ca))
+        cfg = harness._build_effective_config(openai_base_url="http://172.17.0.1:4100/v1")
+        self.assertEqual(cfg["model_provider"], "bench_relay")
+        provider = cfg["model_providers"]["bench_relay"]
+        self.assertEqual(provider["base_url"], "http://172.17.0.1:4100/v1")
+        self.assertEqual(provider["env_key"], "OPENAI_API_KEY")
+        self.assertEqual(provider["wire_api"], "responses")
+        self.assertEqual(provider["capabilities"]["remote_compaction"], "unsupported")
+
+
 if __name__ == "__main__":
     unittest.main()

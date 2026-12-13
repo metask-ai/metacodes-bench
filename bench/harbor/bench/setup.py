@@ -1338,15 +1338,30 @@ def step_docker_mirrors(s: Setup):
 
 APT_CACHE_NAME = "metacodes-apt-cache"
 APT_CACHE_LABEL = "metacodes.apt-mirror"
+APT_CACHE_CONFIG_LABEL = "metacodes.apt-config"
 APT_CACHE_DOCKERFILE = """FROM debian:bookworm-slim
 ARG MIRROR
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends apt-cacher-ng \\
+RUN if [ -f /etc/apt/sources.list.d/debian.sources ] && [ -n "$MIRROR" ]; then \\
+      sed -i -E "s|https?://deb\\.debian\\.org|$MIRROR|g; s|https?://security\\.debian\\.org|$MIRROR|g" /etc/apt/sources.list.d/debian.sources; \\
+    fi \\
+ && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends apt-cacher-ng \\
  && rm -rf /var/lib/apt/lists/* \\
  && echo "$MIRROR/debian/" > /etc/apt-cacher-ng/backends_debian \\
+ && echo "$MIRROR/debian-security/" > /etc/apt-cacher-ng/backends_debian_security \\
  && echo "$MIRROR/ubuntu/" > /etc/apt-cacher-ng/backends_ubuntu \\
- && echo "ForeGround: 1" >> /etc/apt-cacher-ng/acng.conf
+ && sed -i -E '/^Remap-(secdeb|uburep):/d' /etc/apt-cacher-ng/acng.conf \\
+ && printf '%s\\n' \\
+    'Remap-secdeb: security.debian.org security.debian.org/debian-security deb.debian.org/debian-security /debian-security cdn-fastly.deb.debian.org/debian-security ; file:backends_debian_security' \\
+    'Remap-uburep: file:ubuntu_mirrors security.ubuntu.com/ubuntu /ubuntu ; file:backends_ubuntu' \\
+    'ForeGround: 1' >> /etc/apt-cacher-ng/acng.conf
 CMD ["/usr/sbin/apt-cacher-ng", "-c", "/etc/apt-cacher-ng"]
 """
+
+
+def apt_cache_config_digest(mirror: str) -> str:
+    return hashlib.sha256((APT_CACHE_DOCKERFILE + "\n" + mirror).encode("utf-8")).hexdigest()[:16]
+
+
 def apt_cache_answers(s: Setup) -> bool:
     done = s.sh(executors.apt_cache_probe(s.executor, 20))
     return bool(done) and done.returncode == 0
@@ -1361,14 +1376,17 @@ def step_apt_cache(s: Setup):
     if not mirror:
         raise Skip("container_mirrors 未配置 apt")
     mirror = mirror.rstrip("/")
+    digest = apt_cache_config_digest(mirror)
     running = s.out("docker inspect -f " + shlex.quote("{{index .Config.Labels \"" + APT_CACHE_LABEL + "\"}} "
+                                                      "{{index .Config.Labels \"" + APT_CACHE_CONFIG_LABEL + "\"}} "
                                                       "{{.State.Running}}") + " " + APT_CACHE_NAME + " 2>/dev/null")
-    if running == mirror + " true" and apt_cache_answers(s):
+    if running == f"{mirror} {digest} true" and apt_cache_answers(s):
         return "ok", f"apt 缓存在 {s.executor.apt_cache_url}，回源 {mirror}"
     s.sh(f"docker build -q -t {APT_CACHE_NAME} --build-arg MIRROR={shlex.quote(mirror)} -",
          mutate=True, input=APT_CACHE_DOCKERFILE, check=True)
     s.sh(f"docker rm -f {APT_CACHE_NAME} >/dev/null 2>&1; docker run -d --name {APT_CACHE_NAME} "
          f"--restart unless-stopped --label {APT_CACHE_LABEL}={shlex.quote(mirror)} "
+         f"--label {APT_CACHE_CONFIG_LABEL}={digest} "
          f"-p {s.executor.metrics_bind}:{executors.APT_CACHE_PORT}:3142 "
          f"-v {APT_CACHE_NAME}:/var/cache/apt-cacher-ng {APT_CACHE_NAME}", mutate=True, check=True)
     if s.dry_run:

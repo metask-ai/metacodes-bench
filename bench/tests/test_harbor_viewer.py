@@ -123,6 +123,72 @@ class ClassifyTest(unittest.TestCase):
             with self.subTest(raw=raw, stop=stop):
                 self.assertEqual(data.classify(raw, stop), expected)
 
+    def test_limit_and_fine_grained_causes_and_retryability(self):
+        def res(reward, exc=None, msg=""):
+            r = {"started_at": "t0", "finished_at": "t1"}
+            if reward is not None:
+                r["verifier_result"] = {"rewards": {"reward": reward}}
+            if exc:
+                r["exception_info"] = {"exception_type": exc, "exception_message": msg}
+            return r
+
+        limit_cases = [
+            (res(None, "OutputTokenExceededError", "exceeded max output tokens"), None, ("timeout", "limit: output_tokens")),
+            (res(0.0, "OutputTokenExceededError", "exceeded max output tokens"), None, ("fail", "limit: output_tokens")),
+            (res(1.0, "OutputTokenExceededError", "exceeded max output tokens"), None, ("pass", None)),
+            (res(None, "MaxTurnsExceededError", "max turns reached"), None, ("timeout", "limit: max_turns")),
+            (res(0.0, "NonZeroAgentExitCodeError", "subtype=error_max_turns"), None, ("fail", "limit: max_turns")),
+            (res(None, "NonZeroAgentExitCodeError", "exit 1"), "error_max_turns", ("timeout", "limit: max_turns")),
+            (res(None, "ContextLengthExceededError", "prompt too long"), None, ("timeout", "limit: context_length")),
+        ]
+        for raw, stop, expected in limit_cases:
+            with self.subTest(expected=expected, raw=raw, stop=stop):
+                self.assertEqual(data.classify(raw, stop), expected)
+
+        detail_cases = [
+            (res(None, "NonZeroAgentExitCodeError", "404 /v1/responses/compact not found"),
+             ("invalid", "provider: remote_compaction_unsupported"), False),
+            (res(None, "RuntimeError", "could not select device driver nvidia with capabilities: [[gpu]]"),
+             ("invalid", "environment: gpu_runtime"), False),
+            (res(None, "AgentCapabilityError", "does not support skills"),
+             ("invalid", "agent: unsupported_skills"), False),
+            (res(None, "NonZeroAgentExitCodeError", "/lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found"),
+             ("invalid", "agent: binary_incompatible"), False),
+            (res(None, "RuntimeError", "pull access denied, manifest unknown"),
+             ("invalid", "environment: image_not_found"), False),
+            (res(None, "RuntimeError", "failed to pull image: Client.Timeout exceeded"),
+             ("invalid", "environment: image_pull_timeout"), True),
+            (res(None, "RuntimeError", "apt-get failed: 503 Service Unavailable"),
+             ("invalid", "environment: apt_mirror"), True),
+            (res(None, "VerifierTimeoutError", "verifier timed out"),
+             ("invalid", "verifier: VerifierTimeoutError"), True),
+        ]
+        for raw, expected, retryable in detail_cases:
+            with self.subTest(expected=expected):
+                status, cause = data.classify(raw, None)
+                self.assertEqual((status, cause), expected)
+                self.assertEqual(data.cause_retryable(cause), retryable)
+
+        rows = [
+            {"trial": "t1", "task": "t1", "status": "timeout", "cause": "limit: max_turns", "reward": None, "duration_s": 10, "phases": {}},
+            {"trial": "t2", "task": "t2", "status": "fail", "cause": "limit: output_tokens", "reward": 0.0, "duration_s": 10, "phases": {}},
+            {"trial": "t3", "task": "t3", "status": "invalid", "cause": "environment: gpu_runtime", "reward": None, "duration_s": 10, "phases": {}},
+            {"trial": "t4", "task": "t4", "status": "invalid", "cause": "verifier: VerifierTimeoutError", "reward": None, "duration_s": 10, "phases": {}},
+        ]
+        summary = data.summarize(rows)
+        self.assertEqual(summary["counts"]["invalid"], 2)
+        self.assertEqual(summary["valid"], 2)
+        self.assertEqual(summary["retryable_invalid"], 1)
+        self.assertEqual(summary["deterministic_invalid"], 1)
+        self.assertEqual(summary["invalid_cause_details"], {"environment:gpu_runtime": 1, "verifier:timeout": 1})
+        self.assertEqual(summary["failure_causes"]["limit:max_turns"], 1)
+        self.assertEqual(summary["failure_causes"]["limit:output_tokens"], 1)
+        merged = data.merge_summaries([summary, summary])
+        self.assertEqual(merged["retryable_invalid"], 2)
+        self.assertEqual(merged["deterministic_invalid"], 2)
+        self.assertEqual(merged["invalid_cause_details"]["environment:gpu_runtime"], 2)
+        self.assertEqual(merged["failure_causes"]["limit:max_turns"], 2)
+
     def test_a_running_trial_takes_its_task_from_the_trial_config(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
@@ -3987,6 +4053,41 @@ ctx.render = async () => {};
         self.assertEqual(result["resumedAttempts"], 1)
         self.assertEqual(result["prevJob"], "run-prev")
         self.assertEqual(result["prevAttempts"], 1)
+
+    def test_limit_badges_and_failure_breakdown_panel(self):
+        result = self._run_js("""
+const walk = (n) => n ? [n, ...(n.children || []).flatMap(walk)] : [];
+const b1 = vm.runInContext('badge', ctx)('timeout', 'limit: max_turns');
+const b2 = vm.runInContext('badge', ctx)('fail', 'limit: output_tokens');
+const b3 = vm.runInContext('badge', ctx)('invalid', 'environment: gpu_runtime');
+const score = {
+  counts: { invalid: 5 },
+  retryable_invalid: 2,
+  deterministic_invalid: 3,
+  invalid_cause_details: { 'environment:gpu_runtime': 2, 'provider:remote_compaction': 1, 'verifier:timeout': 2 },
+  failure_causes: { 'limit:max_turns': 4, 'environment:gpu_runtime': 2, 'provider:remote_compaction': 1, 'verifier:timeout': 2 },
+};
+const panel = vm.runInContext('failureBreakdownPanel', ctx)(score, '当前任务');
+const top = vm.runInContext('topInvalidCause', ctx)(score);
+const text = walk(panel).map((n) => n.textContent || '').join(' ');
+console.log(JSON.stringify({
+  b1: b1.textContent,
+  b2: b2.textContent,
+  b3: b3.textContent,
+  top,
+  panelText: text,
+}));
+""")
+        self.assertEqual(result["b1"], "达到最大轮数")
+        self.assertEqual(result["b2"], "失败 · 超输出上限")
+        self.assertEqual(result["b3"], "无效")
+        self.assertEqual(result["top"][0], "GPU 运行时不可用")
+        self.assertEqual(result["top"][1], 2)
+        self.assertIn("达到最大轮数", result["panelText"])
+        self.assertIn("确定性", result["panelText"])
+        self.assertIn("瞬态", result["panelText"])
+        self.assertIn("确定性不重跑 3", result["panelText"])
+        self.assertIn("瞬态可重跑 2", result["panelText"])
 
 
 class PillarMatrixAndSecurityMetricsTest(unittest.TestCase):

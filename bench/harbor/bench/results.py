@@ -150,6 +150,16 @@ def stopped_summary(summary):
     updated = {**summary, "counts": {**counts, "running": 0, "invalid": counts["invalid"] + running},
                "invalid_causes": causes, "first_invalid": summary["first_invalid"] + summary["first_pending"],
                "first_pending": 0}
+    if isinstance(summary.get("invalid_cause_details"), dict):
+        details = dict(summary["invalid_cause_details"])
+        details["execution:interrupted"] = details.get("execution:interrupted", 0) + running
+        updated["invalid_cause_details"] = details
+    if isinstance(summary.get("failure_causes"), dict):
+        failures = dict(summary["failure_causes"])
+        failures["execution:interrupted"] = failures.get("execution:interrupted", 0) + running
+        updated["failure_causes"] = failures
+    if summary.get("retryable_invalid") is not None:
+        updated["retryable_invalid"] = summary["retryable_invalid"] + running
     tbs = summary.get("tokens_by_status")
     if isinstance(tbs, dict) and "running" in tbs and "invalid" in tbs:
         merged_tbs = {status: dict(bucket) for status, bucket in tbs.items()}
