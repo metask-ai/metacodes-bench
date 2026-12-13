@@ -78,7 +78,7 @@ def _build(inputs, scratch):
             "task.toml": c.task_toml(config),
             "instruction.md": row["prompt"] + "\n\nWrite your final answer to /app/answer.txt.\n",
             "environment/Dockerfile": f"FROM {image}\nWORKDIR /app\nRUN git config --global --add safe.directory /app "
-                                      f"&& git reset --hard {commit} && git clean -fdq\n",
+                                      f"&& git reset --hard {commit} && git clean -fdq\nENTRYPOINT []\n",
             "tests/Dockerfile": f"FROM {c.PYTHON_312_IMAGE}\nCOPY . /tests/\n",
             "tests/test.sh": "#!/bin/sh\nset -eu\nexec python3 /tests/grade.py\n",
             "tests/grade.py": GRADER.read_bytes(),
