@@ -692,6 +692,7 @@ EDIT_TOOLS = frozenset({
     "write", "edit", "multiedit", "notebookedit", "apply_patch", "write_file", "edit_file",
     "str_replace_editor", "str_replace_based_edit_tool",
 })
+TOOL_STAT_KEYS = ("calls", "errors", "usage_errors", "command_exit_errors")
 SHELL_TOOLS = frozenset({
     "bash", "shell", "exec", "exec_command", "shell_command", "run_shell_command",
     "run_command", "terminal", "command", "execute", "sh", "zsh", "cmd",
@@ -743,7 +744,18 @@ def classify_tool_error(name: str, content: str) -> str:
     return "usage"
 
 
+def _count_tool_call(stats: Dict[str, Dict[str, Any]], name: str, rec: Dict[str, Any]) -> Dict[str, Any]:
+    entry = stats.setdefault(name, dict.fromkeys(TOOL_STAT_KEYS, 0))
+    entry["calls"] += 1
+    if rec["is_error"]:
+        entry["errors"] += 1
+        entry["command_exit_errors" if rec["error_kind"] == "command_exit" else "usage_errors"] += 1
+    return entry
+
+
 def analyze_trajectory(trajectory: Optional[Any], calls_by_id: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    from . import trace_analysis
+
     steps = [step for step in (trajectory.get("steps") if isinstance(trajectory, dict) else None) or []
              if isinstance(step, dict)]
     obs_by_call_id: Dict[str, Dict[str, Any]] = {}
@@ -781,6 +793,7 @@ def analyze_trajectory(trajectory: Optional[Any], calls_by_id: Dict[str, Dict[st
                 "step_index": agent_idx,
                 "id": cid,
                 "name": name,
+                "command": trace_analysis.shell_program(name, call.get("arguments")),
                 "is_error": is_error,
                 "error_kind": classify_tool_error(name, content) if is_error else None,
                 "redundant": is_redundant,
@@ -800,6 +813,7 @@ def analyze_trajectory(trajectory: Optional[Any], calls_by_id: Dict[str, Dict[st
                 "step_index": idx,
                 "id": cid,
                 "name": name,
+                "command": trace_analysis.shell_program(name, None),
                 "is_error": is_error,
                 "error_kind": classify_tool_error(name, content) if is_error else None,
                 "redundant": False,
@@ -820,22 +834,13 @@ def analyze_trajectory(trajectory: Optional[Any], calls_by_id: Dict[str, Dict[st
                 rec["recovered"] = True
                 nxt["recovers_error"] = True
                 break
-    stats_by_name: Dict[str, Dict[str, int]] = {}
-    usage_errors = 0
-    command_exit_errors = 0
+    stats_by_name: Dict[str, Dict[str, Any]] = {}
     for rec in exec_records:
-        entry = stats_by_name.setdefault(
-            rec["name"], {"calls": 0, "errors": 0, "usage_errors": 0, "command_exit_errors": 0}
-        )
-        entry["calls"] += 1
-        if rec["is_error"]:
-            entry["errors"] += 1
-            if rec["error_kind"] == "command_exit":
-                entry["command_exit_errors"] += 1
-                command_exit_errors += 1
-            else:
-                entry["usage_errors"] += 1
-                usage_errors += 1
+        entry = _count_tool_call(stats_by_name, rec["name"], rec)
+        if rec["command"] is not None:
+            _count_tool_call(entry.setdefault("commands", {}), rec["command"], rec)
+    usage_errors = sum(1 for rec in exec_records if rec["is_error"] and rec["error_kind"] != "command_exit")
+    command_exit_errors = sum(1 for rec in exec_records if rec["error_kind"] == "command_exit")
     exec_total = len(exec_records)
     exec_errors = usage_errors + command_exit_errors
     redundant_count = sum(1 for rec in trajectory_records if rec["redundant"])
@@ -1430,17 +1435,19 @@ def _is_unclean(row: Dict[str, Any]) -> bool:
     return bool(row.get("empty_final")) or any(s in UNCLEAN_SYMPTOMS for s in (row.get("symptoms") or ()))
 
 
-def _merge_tool_stats(items: Iterable[Optional[Dict[str, Dict[str, int]]]]) -> Dict[str, Dict[str, int]]:
-    merged: Dict[str, Dict[str, int]] = {}
+def _merge_tool_stats(items: Iterable[Optional[Dict[str, Dict[str, Any]]]]) -> Dict[str, Dict[str, Any]]:
+    merged: Dict[str, Dict[str, Any]] = {}
     for stats in items:
         if not isinstance(stats, dict):
             continue
         for name, entry in stats.items():
             if not isinstance(entry, dict):
                 continue
-            target = merged.setdefault(name, {"calls": 0, "errors": 0, "usage_errors": 0, "command_exit_errors": 0})
-            for key in ("calls", "errors", "usage_errors", "command_exit_errors"):
+            target = merged.setdefault(name, dict.fromkeys(TOOL_STAT_KEYS, 0))
+            for key in TOOL_STAT_KEYS:
                 target[key] += int(entry.get(key) or 0)
+            if isinstance(entry.get("commands"), dict):
+                target["commands"] = _merge_tool_stats((target.get("commands"), entry["commands"]))
     return merged
 
 

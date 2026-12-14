@@ -514,6 +514,8 @@ footer{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;font-s
 .tool-dist-bar .t-ok{background:var(--accent);height:100%}
 .tool-dist-bar .u-err{background:var(--bad);height:100%}
 .tool-dist-bar .c-err{background:var(--tout);height:100%}
+.tool-command-row td{padding-top:3px;padding-bottom:3px;font-size:12px}
+.tool-command-row td:first-child{padding-left:20px;color:var(--muted)}
 .agg-table-more{display:flex;justify-content:center;padding-top:4px}
 .profile-settings-panel>summary.profile-settings-summary,.profile-all-metrics>summary.profile-settings-summary{padding:12px 18px;font-size:inherit;border-bottom:0}
 .profile-settings-panel[open]>summary.profile-settings-summary,.profile-all-metrics[open]>summary.profile-settings-summary{border-bottom:1px solid var(--rule)}

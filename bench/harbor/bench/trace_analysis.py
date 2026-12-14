@@ -952,6 +952,28 @@ def _analyze_tool_call_tuple(name: str, arguments: Any) -> Tuple[str, str, str, 
     return "exec", str(name or "?").strip(), "", [], []
 
 
+def _shell_program(raw_cmd: str, depth: int = 0) -> str:
+    programs: List[Tuple[str, List[str]]] = []
+    for segment in _split_shell_segments(raw_cmd.strip()):
+        stages = _split_pipeline(segment)
+        tokens = _tokenize_command(_extract_redirects(stages[0])[0]) if stages else []
+        if tokens:
+            programs.append((tokens[0].rsplit("/", 1)[-1].lower(), tokens[1:]))
+    for program, args in programs:
+        if program in SETUP_CMDS:
+            continue
+        inline = _shell_inline_script(args) if program in {"bash", "sh", "zsh"} and depth < 2 else ""
+        return (_shell_program(inline, depth + 1) if inline else "") or program
+    return programs[0][0] if programs else ""
+
+
+def shell_program(name: str, arguments: Any) -> Optional[str]:
+    if str(name or "").strip().lower() not in data.SHELL_TOOLS:
+        return None
+    parsed, raw_text = _parse_arguments(arguments)
+    return _shell_program(_arg_str(parsed, "cmd", "command", "input") or raw_text) or "?"
+
+
 def analyze_tool_call(name: str, arguments: Any) -> Dict[str, Any]:
     cat, summary, target, files, read_files = _analyze_tool_call_tuple(name, arguments)
     return {

@@ -695,6 +695,9 @@ class MetricProjectionTest(unittest.TestCase):
         self.assertAlmostEqual(r1['tool_accuracy_rate'], 0.75)
         self.assertAlmostEqual(r1['redundant_tool_call_rate'], 0.25)
         self.assertAlmostEqual(r1['tool_error_recovery_rate'], 1.0)
+        self.assertEqual(r1['tool_stats_by_name']['bash']['commands'],
+                         {'pytest': {'calls': 2, 'errors': 1, 'usage_errors': 0, 'command_exit_errors': 1}})
+        self.assertNotIn('commands', r1['tool_stats_by_name']['read_file'])
 
         detail1 = data.trial_detail(t1)
         self.assertTrue(detail1['steps'][0]['tool_calls'][0]['is_error'])
@@ -714,6 +717,7 @@ class MetricProjectionTest(unittest.TestCase):
         self.assertEqual(s['tool_usage_errors'], 2)
         self.assertEqual(s['tool_command_exit_errors'], 1)
         self.assertAlmostEqual(s['tool_error_recovery_rate'], 2 / 3)
+        self.assertEqual(s['tool_stats_by_name']['bash']['commands']['pytest']['calls'], 2)
         self.assertEqual(s['error_valid_trials'], 2)
         self.assertEqual(s['error_to_pass_trials'], 1)
         self.assertAlmostEqual(s['error_to_pass_rate'], 0.5)
