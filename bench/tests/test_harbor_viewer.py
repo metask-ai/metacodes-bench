@@ -887,15 +887,60 @@ class ServerTest(unittest.TestCase):
         wb = Workbench(data.Library([root]))
         self.addCleanup(wb.close)
         wb.library.maybe_sync()
+        self.assertTrue(wb.task_traces("fix-git")["running"])
         run = {"name": "stopped", "status": "interrupted"}
         with patch.object(wb, "result_records", return_value={"stopped": run}):
             view = wb.job_view("stopped", runs={"stopped": run})
             traces = wb.task_traces("fix-git")
         self.assertEqual(view["rows"][0]["status"], "invalid")
-        self.assertEqual(traces["groups"][0]["trials"][0]["status"], "invalid")
+        self.assertEqual(traces["groups"], [])
+        self.assertFalse(traces["running"])
         with patch.object(wb.library, "worker_only", side_effect=lambda name=None: True if name else {"stopped"}):
             self.assertIsNone(wb.job_view("stopped", runs={}))
             self.assertIsNone(wb.task_traces("fix-git"))
+
+    def test_task_traces_follow_scored_attempts_across_reruns_and_pins(self):
+        wb = self.server.workbench
+        suite = "terminal-bench-2.1"
+        item = {"suite": suite, "model": "m1", "status": "finished", "attempts": 2,
+                "run": "retry", "resumed_runs": ["first"], "submission": "s1"}
+        profile = {"id": "prof", "name": "Codex", "items": [item]}
+        receipts = {}
+        for name, rewards in (("first", [1.0, None]), ("retry", [0.0, 1.0]), ("detached", [1.0])):
+            job = _job(self.root, name, "m1", planned=len(rewards))
+            receipts[name] = {"name": name, "profile": "prof", "suite": suite, "model": "m1", "status": "finished"}
+            for i, reward in enumerate(rewards):
+                _trial(job, f"fix-git__{name}{i}", reward=reward)
+        wb.library.sync()
+        picks = json.dumps([{"job": "first", "trial": "fix-git__first0"}])
+        with patch.object(wb, "profile_records", return_value=[profile]), \
+             patch.object(wb, "result_records", return_value=receipts):
+            group, = wb.task_traces("fix-git", picks=picks)["groups"]
+            self.assertEqual(group["jobs"], ["retry"])
+            self.assertEqual((group["passed"], group["valid"], group["total"]), (1, 2, 2))
+            self.assertEqual([t["status"] for t in group["trials"]], ["fail", "pass"])
+            snapshot = {"view": {"name": "retry", "started_at": "2026-11-17T08:00:00Z"},
+                        "tasks": {"fix-git": {"trials": 2, "counts": {"invalid": 0}}}}
+            with patch.dict(receipts["retry"], result_owner="worker", worker_summary=snapshot), \
+                 patch.object(wb, "worker_read", side_effect=results.WorkerUnavailable("offline")):
+                with self.assertRaises(results.WorkerUnavailable):
+                    wb.task_traces("fix-git")
+            profile["authoritative"] = {suite: {"m1": "first"}}
+            group, = wb.task_traces("fix-git")["groups"]
+            self.assertEqual(group["jobs"], ["first"])
+            self.assertEqual([t["trial"] for t in group["trials"]], ["fix-git__first0"])
+            self.assertTrue(group["authoritative"])
+
+    def test_task_traces_keep_scored_attempts_from_partial_resume(self):
+        wb = self.server.workbench
+        for name in ("first", "resume"):
+            _trial(_job(self.root, name, "m1", planned=1), "fix-git__trial", reward=1.0)
+        wb.library.sync()
+        item = {"suite": "terminal-bench-2.1", "model": "m1", "status": "finished", "attempts": 2,
+                "run": "resume", "resumed_runs": ["first"], "submission": "s1"}
+        with patch.object(wb, "profile_records", return_value=[{"id": "prof", "name": "Codex", "items": [item]}]):
+            group, = wb.task_traces("fix-git")["groups"]
+        self.assertEqual([(t["job"], t["attempt_number"]) for t in group["trials"]], [("first", 1), ("resume", 2)])
 
     def test_task_traces_does_not_use_local_rows_for_foreign_worker(self):
         root = Path(tempfile.mkdtemp())

@@ -4940,7 +4940,7 @@ async function renderTraceCompare(routeReq) {
     }
   }
 
-  state.live = groups.some((g) => g.trials.some((t) => t.status === 'running'));
+  state.live = indexData?.running ?? groups.some((g) => g.trials.some((t) => t.status === 'running'));
   $('#title').textContent = '轨迹对比 · ' + taskName;
   const availableSuites = indexData?.suites || [];
   const visibleSuites = [...new Set(groups.map((g) => g.suite).filter(Boolean))];
@@ -4952,7 +4952,7 @@ async function renderTraceCompare(routeReq) {
   if (!groups.length) {
     if (effectiveSuite && availableSuites.length) {
       return panel('多维轨迹对比', taskName, h('div', { class: 'empty' },
-        h('div', { text: `评测集「${activeSuiteLabel || effectiveSuite}」下没有题目「${taskName}」的轨迹记录。` }),
+        h('div', { text: `评测集「${activeSuiteLabel || effectiveSuite}」下题目「${taskName}」暂无计入成绩的有效轨迹。` }),
         h('div', { style: 'margin-top:10px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap' },
           h('a', { class: 'button accent sm', href: taskTraceHref(taskName, { model: routeReq.model }), text: '查看全部评测集' }),
           ...availableSuites.map((s) => h('a', { class: 'button sm', href: taskTraceHref(taskName, { suite: s.id, model: routeReq.model }), text: s.name })))));
@@ -4960,7 +4960,7 @@ async function renderTraceCompare(routeReq) {
     if (indexError && indexError.message && indexError.message !== 'no such task') {
       throw indexError;
     }
-    return panel('多维轨迹对比', taskName, h('div', { class: 'empty', text: `没有找到题目「${taskName}」的轨迹记录。` }));
+    return panel('多维轨迹对比', taskName, h('div', { class: 'empty', text: `题目「${taskName}」暂无计入成绩的有效轨迹。` }));
   }
 
   const stateKey = location.hash;
@@ -5126,7 +5126,7 @@ async function renderTraceCompare(routeReq) {
         tasks.length > 1 ? h('button', { type: 'button', class: 'button sm', disabled: !prevTask, onclick: () => prevTask && switchTask(prevTask) }, '← 上一题') : null,
         tasks.length > 1 ? h('button', { type: 'button', class: 'button sm', disabled: !nextTask, onclick: () => nextTask && switchTask(nextTask) }, '下一题 →') : null,
         suitePicker || (activeSuiteLabel ? h('span', { class: 'tag', text: activeSuiteLabel }) : null),
-        h('span', { class: 'tag', text: `${groups.length} 组 · ${allTrials.length} 次运行` })),
+        h('span', { class: 'tag', text: `${groups.length} 组 · ${allTrials.length} 次有效尝试` })),
       h('div', { class: 'tc-bar-right' },
         h('button', {
           type: 'button',
