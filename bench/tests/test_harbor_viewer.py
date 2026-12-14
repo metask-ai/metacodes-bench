@@ -1992,6 +1992,9 @@ ctx.api = async () => profile;
         self.assertIn("缓存命中与 Token / 成本", result["aggText"])
         self.assertIn("82%", result["aggText"])
         self.assertIn("410.0k", result["aggText"])
+        self.assertIn("每次通过成本", result["aggText"])
+        self.assertNotIn("未通过成本占比", result["aggText"])
+        self.assertNotIn("未通过浪费", result["aggText"])
         self.assertIn("工具使用情况", result["aggText"])
         self.assertIn("初始上下文窗口组成", result["aggText"])
         self.assertEqual(len(result["toolRowsCollapsed"]), 10)
@@ -2112,15 +2115,8 @@ ctx.document.querySelector = (sel) => {
   scrolled.length = 0;
 
   const kpis = walk(appNode).filter((n) => hasClass(n, 'ribbon-kpi'));
-  const cacheKpi = kpis.find((k) => k.textContent.includes('通过轮数 P50 / P95'));
-  cacheKpi.dispatch('click');
-  const afterProfileCacheKpi = { scrolled: [...scrolled], expanded: st.profileExpanded };
-  scrolled.length = 0;
-
-  const ttftKpi = kpis.find((k) => k.textContent.includes('TTFT P50 / P95'));
-  ttftKpi.dispatch('click');
-  const afterProfileTtftKpi = { scrolled: [...scrolled], expanded: st.profileExpanded };
-  scrolled.length = 0;
+  const kpiTags = kpis.map((k) => k.tagName);
+  const hasGuides = walk(appNode).some((n) => hasClass(n, 'ribbon-guide'));
 
   st.taskSearch = 'pass-only';
   const failPill = walk(appNode).find((n) => hasClass(n, 'stat-pill') && n.textContent.includes('失败 1'));
@@ -2148,8 +2144,8 @@ ctx.document.querySelector = (sel) => {
     afterLiveCta,
     afterOvCacheClick,
     afterOvCacheRender,
-    afterProfileCacheKpi,
-    afterProfileTtftKpi,
+    kpiTags,
+    hasGuides,
     afterFailPillClick,
     afterJobsRender,
   }));
@@ -2164,10 +2160,8 @@ ctx.document.querySelector = (sel) => {
         self.assertIsNone(result["afterOvCacheRender"]["pendingScroll"])
         self.assertFalse(result["afterOvCacheRender"]["expanded"])
         self.assertIn("profile-cache-panel", result["afterOvCacheRender"]["scrolled"][0]["className"])
-        self.assertFalse(result["afterProfileCacheKpi"]["expanded"])
-        self.assertIn("profile-cache-panel", result["afterProfileCacheKpi"]["scrolled"][0]["className"])
-        self.assertTrue(result["afterProfileTtftKpi"]["expanded"])
-        self.assertIn("profile-settings-panel", result["afterProfileTtftKpi"]["scrolled"][0]["className"])
+        self.assertTrue(result["kpiTags"] and all(t == "div" for t in result["kpiTags"]))
+        self.assertFalse(result["hasGuides"])
         self.assertEqual(result["afterFailPillClick"]["hash"], "#/profile/prof-nav/jobs")
         self.assertEqual(result["afterFailPillClick"]["filter"], "fail")
         self.assertEqual(result["afterFailPillClick"]["search"], "")
@@ -3498,12 +3492,14 @@ let cur = profile;
 ctx.api = async () => cur;
 (async () => {
   const rootBad = await vm.runInContext('renderProfile', ctx)('prof-radar');
+  const badRootText = rootBad.textContent;
   const badBannerText = walk(rootBad).find((n) => n.className === 'profile-banner').textContent;
   const isRadarCard = (n) => (n.className || '').split(' ').includes('radar-card');
   const radarCards = walk(rootBad).filter(isRadarCard).map((n) => n.textContent);
+  const hasRadarOk = walk(rootBad).some((n) => n.className === 'radar-ok');
   const hasHotspot = walk(rootBad).some((n) => n.className === 'tool-hotspot-grid');
-  const invCard = walk(rootBad).find((n) => isRadarCard(n) && n.textContent.includes('无效样本偏高'));
-  invCard.dispatch('click');
+  const invChip = walk(rootBad).find((n) => (n.className || '').includes('metric-chip') && (n.className || '').includes('link'));
+  invChip.dispatch('click');
   const afterInvClick = { hash: ctx.location.hash, filter: vm.runInContext('state.taskFilter', ctx) };
   const rootBadJobs = await vm.runInContext('renderProfileJobs', ctx)('prof-radar');
   const filteredTasks = walk(walk(rootBadJobs).find((n) => n.className === 'task-table')).filter((n) => n.tagName === 'tr').slice(1).map((tr) => tr.textContent);
@@ -3513,27 +3509,26 @@ ctx.api = async () => cur;
   const okRootText = rootOk.textContent;
   const okHasHotspot = walk(rootOk).some((n) => n.className === 'tool-hotspot-grid');
   const okRadarCards = walk(rootOk).filter(isRadarCard).map((n) => n.textContent);
-  console.log(JSON.stringify({ badBannerText, radarCards, hasHotspot, afterInvClick, filteredTasks, okRootText, okHasHotspot, okRadarCards }));
+  console.log(JSON.stringify({ badRootText, badBannerText, radarCards, hasRadarOk, hasHotspot, afterInvClick, filteredTasks, okRootText, okHasHotspot, okRadarCards }));
 })();
 """)
         self.assertNotIn("需多次尝试", result["badBannerText"])
         self.assertNotIn("工具成功", result["badBannerText"])
-        self.assertIn("Agent / Harness", result["badBannerText"])
-        self.assertIn("Provider / 模型服务", result["badBannerText"])
-        self.assertEqual(len(result["radarCards"]), 4)
-        self.assertTrue(any("无效样本偏高" in c for c in result["radarCards"]))
-        self.assertTrue(any("工具误用热点" in c for c in result["radarCards"]))
-        self.assertTrue(any("未通过成本浪费" in c for c in result["radarCards"]))
-        self.assertTrue(any("Agent 超时集中" in c for c in result["radarCards"]))
-        self.assertTrue(result["hasHotspot"])
+        self.assertNotIn("Agent / Harness", result["badBannerText"])
+        self.assertNotIn("Provider / 模型服务", result["badBannerText"])
+        self.assertNotIn("未通过成本占比", result["badRootText"])
+        self.assertNotIn("未通过浪费", result["badRootText"])
+        self.assertNotIn("未通过成本浪费", result["badRootText"])
+        self.assertEqual(result["radarCards"], [])
+        self.assertFalse(result["hasRadarOk"])
+        self.assertFalse(result["hasHotspot"])
         self.assertEqual(result["afterInvClick"], {"hash": "#/profile/prof-radar/jobs", "filter": "invalid"})
         self.assertEqual(len(result["filteredTasks"]), 1)
         self.assertIn("task-inv", result["filteredTasks"][0])
         self.assertIn("pass@2 100%", result["okRootText"])
         self.assertIn("非干净通过 1", result["okRootText"])
         self.assertFalse(result["okHasHotspot"])
-        self.assertEqual(len(result["okRadarCards"]), 1)
-        self.assertIn("非干净通过", result["okRadarCards"][0])
+        self.assertEqual(result["okRadarCards"], [])
 
     def test_pending_model_slice_does_not_leak_other_models_in_overview_or_profile(self):
         result = self._run_js("""
@@ -3914,19 +3909,12 @@ ctx.api = async (url) => (String(url).startsWith('/api/profile') ? profilePayloa
   st.taskSort = 'default';
   st.profileExpanded = false;
   const prof = await vm.runInContext('renderProfile', ctx)('p-bad');
-  const ribbonKpis = walk(prof).filter((n) => (n.className || '').split(' ').includes('ribbon-kpi'));
-  const guides = walk(prof).filter((n) => (n.className || '').split(' ').includes('ribbon-guide')).map((n) => n.textContent);
-  const radarNexts = walk(prof).filter((n) => (n.className || '').split(' ').includes('radar-next')).map((n) => n.textContent);
-  const suiteTakeaway = walk(prof).find((n) => (n.className || '').split(' ').includes('suite-takeaway')).textContent;
-  const hotspotAdvices = walk(prof).filter((n) => (n.className || '').split(' ').includes('hotspot-advice')).map((n) => n.textContent);
-
-  const ttftKpi = ribbonKpis.find((k) => textOf(k).includes('TTFT P50 / P95'));
-  ttftKpi.dispatch('click');
-  const afterTtftClick = { expanded: st.profileExpanded };
-
-  const wasteRadar = walk(prof).find((n) => (n.className || '').split(' ').includes('radar-card') && textOf(n).includes('未通过成本浪费'));
-  wasteRadar.dispatch('click');
-  const afterWasteRadar = { filter: st.taskFilter, sort: st.taskSort, hash: ctx.location.hash };
+  const profText = textOf(prof);
+  const ribbonKpis = walk(prof).filter((n) => (n.className || '').split(' ').includes('ribbon-kpi')).map((n) => textOf(n));
+  const guides = walk(prof).filter((n) => (n.className || '').split(' ').includes('ribbon-guide'));
+  const radarCards = walk(prof).filter((n) => (n.className || '').split(' ').includes('radar-card'));
+  const suiteTakeaways = walk(prof).filter((n) => (n.className || '').split(' ').includes('suite-takeaway'));
+  const hotspotAdvices = walk(prof).filter((n) => (n.className || '').split(' ').includes('hotspot-advice'));
 
   console.log(JSON.stringify({
     badMetricsText: badMetrics.map((m) => textOf(m)),
@@ -3937,13 +3925,12 @@ ctx.api = async (url) => (String(url).startsWith('/api/profile') ? profilePayloa
     afterCostClick,
     afterCtaClick,
     afterNormalClick,
+    profText,
+    ribbonKpis,
     guidesCount: guides.length,
-    guidesText: guides.join(' | '),
-    radarNexts,
-    suiteTakeaway,
-    hotspotAdvices,
-    afterTtftClick,
-    afterWasteRadar,
+    radarCount: radarCards.length,
+    suiteTakeawayCount: suiteTakeaways.length,
+    hotspotAdviceCount: hotspotAdvices.length,
   }));
 })();
 """)
@@ -3967,16 +3954,15 @@ ctx.api = async (url) => (String(url).startsWith('/api/profile') ? profilePayloa
             result["afterNormalClick"],
             {"filter": "all", "sort": "default", "expanded": False, "hash": "#/profile/p-ok"},
         )
-        self.assertEqual(result["guidesCount"], 7)
-        self.assertIn("无效样本过多导致分数失真", result["guidesText"])
-        self.assertIn("长尾 3.3× 试错", result["guidesText"])
-        self.assertNotIn("edit_file 误用 7次", result["guidesText"])
-        self.assertTrue(all(x.startswith("下一步：") for x in result["radarNexts"]))
-        self.assertIn("先重跑", result["suiteTakeaway"])
-        self.assertIn("参数/Schema 误用为主", result["hotspotAdvices"][0])
-        self.assertIn("调试命令非零退出", result["hotspotAdvices"][1])
-        self.assertTrue(result["afterTtftClick"]["expanded"])
-        self.assertEqual(result["afterWasteRadar"], {"filter": "timeout", "sort": "tokens-desc", "hash": "#/profile/p-bad/jobs"})
+        self.assertEqual(result["guidesCount"], 0)
+        self.assertEqual(result["radarCount"], 0)
+        self.assertEqual(result["suiteTakeawayCount"], 0)
+        self.assertEqual(result["hotspotAdviceCount"], 0)
+        self.assertEqual(len(result["ribbonKpis"]), 5)
+        self.assertNotIn("未通过成本占比", result["profText"])
+        self.assertNotIn("未通过浪费", result["profText"])
+        self.assertNotIn("未通过成本浪费", result["profText"])
+        self.assertNotIn("下一步：", result["profText"])
 
     def test_in_place_rerun_runs_stay_owned_in_overview_and_open_in_history(self):
         result = self._run_js("""

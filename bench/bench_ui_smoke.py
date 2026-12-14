@@ -115,6 +115,9 @@ def main():
                     page.get_by_text('工具使用情况', exact=False).first.wait_for()
                     page.locator('.tool-usage-table').get_by_text('Read', exact=True).wait_for()
                     assert page.locator('.suite-table').is_visible()
+                    assert page.locator('.anomaly-radar').count() == 0
+                    assert page.locator('.tool-hotspot-grid').count() == 0
+                    assert page.get_by_text('未通过成本占比', exact=False).count() == 0
                     assert page.locator('.task-table').count() == 0
                     assert page.locator('.submission').count() == 0
                     if args.screenshot:

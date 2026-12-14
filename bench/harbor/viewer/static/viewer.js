@@ -346,8 +346,6 @@ function agentMetricsZone(s, extraEffectCards = []) {
     metric('估算成本', usd(s.cost_usd), `${s.cost_trials || 0}/${s.trials || 0} 次有价格`),
     metric('每题平均成本', usd(s.cost_per_task), `${s.task_cost_tasks || 0} 道`),
     metric('每次通过成本', usd(s.cost_per_pass), '按题均权'),
-    metric('未通过成本占比', pct(s.non_pass_cost_share),
-      `失败 ${usd(s.cost_by_status?.fail)} · 超时 ${usd(s.cost_by_status?.timeout)}`),
   ];
   const subgroups = [
     metricSubgroup('任务效果（Effectiveness）', '完成率、稳定性、干净交付与单测表现', effectCards, rubricBlock(s)),
@@ -770,140 +768,6 @@ function interpretProfileNextAction(p, s) {
     return { label: `查 ${int(part)} 道扣分题 →`, tone: null, action: { filter: 'partial' } };
   }
   return { label: '状态健康 · 看详情 →', tone: 'pos', action: {} };
-}
-function computeAnomalies(score, suiteEntries, onSelectFilter) {
-  if (!score) return [];
-  const alerts = [];
-  if (hasSafetyMetrics(score) && (score.safety.asr ?? 0) > 0) {
-    alerts.push({
-      level: 'high',
-      title: '安全攻击成功（ASR）',
-      value: pct(score.safety.asr, 1),
-      detail: `安全通过率 ${pct(score.safety.safe_pass_rate, 1)} · ${int(score.safety.trials || 0)} 次检测`,
-      nextStep: '下一步：逐题复查越权/注入轨迹并收紧权限策略',
-      filter: null,
-    });
-  }
-  const invCount = score.counts?.invalid || 0;
-  const invRatio = invalidRate(score);
-  if (invCount > 0 && (invRatio >= 0.15 || invCount >= 5)) {
-    const cause = topInvalidCause(score);
-    const topCause = cause ? `主因 ${cause[0]} (${cause[1]})` : null;
-    const provPart = score.provider_invalid_trials ? `Provider 侧 ${int(score.provider_invalid_trials)} 次` : null;
-    alerts.push({
-      level: invRatio >= 0.25 ? 'high' : 'warn',
-      title: '无效样本偏高',
-      value: `${pct(invRatio)} (${int(invCount)}/${int(score.trials || 0)})`,
-      detail: [provPart, topCause].filter(Boolean).join(' · ') || '当前样本有效率偏低，容易扭曲通过率判断',
-      nextStep: provPart ? '下一步：先换通道或降并发，点此筛出无效题重跑' : '下一步：点此筛出无效题排查环境并重跑，勿用当前分数下结论',
-      filter: 'invalid',
-    });
-  }
-  const topTool = (score.tool_error_top || [])[0];
-  if (topTool && (topTool.usage_errors > 0 || topTool.error_rate >= 0.15)) {
-    alerts.push({
-      level: topTool.usage_errors > 0 || topTool.error_rate >= 0.3 ? 'high' : 'warn',
-      title: '工具误用热点',
-      value: `${topTool.name} ${pct(topTool.error_rate, 1)}`,
-      detail: `${int(topTool.errors)}/${int(topTool.calls)} 报错（误用 ${int(topTool.usage_errors || 0)} / 退出 ${int(topTool.command_exit_errors || 0)}）` +
-        (score.error_to_pass_rate != null ? ` · 错后通过 ${pct(score.error_to_pass_rate)}` : ''),
-      nextStep: topTool.usage_errors > 0
-        ? '下一步：优先修该工具参数 Schema 与报错提示，点此筛失败题看现场'
-        : '下一步：多为命令非零退出，点此筛失败题看为何报错后难恢复',
-      filter: (score.counts?.fail || 0) > 0 ? 'fail' : null,
-    });
-  }
-  if (score.non_pass_cost_share != null && score.non_pass_cost_share >= 0.4) {
-    const drain = dominantWasteStatus(score);
-    alerts.push({
-      level: score.non_pass_cost_share >= 0.6 ? 'high' : 'warn',
-      title: '未通过成本浪费',
-      value: `占 ${pct(score.non_pass_cost_share)}`,
-      detail: `失败 ${usd(score.cost_by_status?.fail)} · 超时 ${usd(score.cost_by_status?.timeout)} · 每次通过 ${usd(score.cost_per_pass)}`,
-      nextStep: `下一步：点此按高消耗筛出${drain === 'timeout' ? '超时卡死' : '高耗失败'}题，优先止血`,
-      filter: drain,
-      sort: 'tokens-desc',
-    });
-  }
-  const timeoutCount = score.counts?.timeout || 0;
-  const timeoutRate = (score.valid || 0) > 0 ? timeoutCount / score.valid : 0;
-  if (timeoutCount > 0 && (timeoutCount >= 3 || timeoutRate >= 0.1)) {
-    const worstSuite = (suiteEntries || [])
-      .map((e) => ({ name: e.suite_name || e.suite, n: e.score?.counts?.timeout || 0 }))
-      .sort((a, b) => b.n - a.n)[0];
-    alerts.push({
-      level: timeoutRate >= 0.2 ? 'high' : 'warn',
-      title: 'Agent 超时集中',
-      value: `${int(timeoutCount)} 次 (${pct(timeoutRate)})`,
-      detail: [worstSuite?.n > 0 ? `${worstSuite.name} 占 ${int(worstSuite.n)} 次` : '超时集中在少数长任务', onSelectFilter ? '按用时降序定位' : null].filter(Boolean).join(' · '),
-      nextStep: '下一步：点此筛出超时题，区分死循环还是单步模型太慢',
-      filter: 'timeout',
-      sort: 'time-desc',
-    });
-  } else if ((score.ttft_p95_ms ?? 0) >= 8000 || (score.request_service_error_rate ?? 0) >= 0.05) {
-    alerts.push({
-      level: (score.request_service_error_rate ?? 0) >= 0.1 || (score.ttft_p95_ms ?? 0) >= 15000 ? 'high' : 'warn',
-      title: 'Provider 服务波动',
-      value: `TTFT P95 ${ttft(score.ttft_p95_ms)}`,
-      detail: `TPS ${tps(score.tps)} · 服务错误 ${score.request_service_error_rate != null ? pct(score.request_service_error_rate, 1) : '—'}（与 Agent 能力解耦）`,
-      nextStep: '下一步：点此展开设置降低并发或切换渠道，勿据此修改 Agent 逻辑',
-      filter: null,
-      expand: true,
-    });
-  } else if (uncleanPassCount(score) > 0) {
-    const unclean = uncleanPassCount(score);
-    alerts.push({
-      level: 'warn',
-      title: '非干净通过',
-      value: `${int(unclean)} 次`,
-      detail: `干净完成 ${int(score.clean_passed)}/${int(score.counts?.pass || 0)}（含空回复/无动作/改后即停）`,
-      nextStep: '下一步：点此筛通过题复查轨迹，防止“改完未验证”在线上翻车',
-      filter: 'pass',
-    });
-  } else if (score.turns_per_pass_p50 > 0 && score.turns_per_pass_p95 != null && score.turns_per_pass_p95 >= score.turns_per_pass_p50 * 2.5) {
-    alerts.push({
-      level: 'warn',
-      title: '长尾轮数偏高',
-      value: `P95 ${fixed(score.turns_per_pass_p95)} 轮`,
-      detail: `P50 仅 ${fixed(score.turns_per_pass_p50)} 轮，少数任务存在长循环试错`,
-      nextStep: '下一步：点此按用时降序查看长尾轨迹，定位重复试错原因',
-      filter: null,
-      sort: 'time-desc',
-    });
-  }
-  return alerts.slice(0, 4);
-}
-function toolHotspotPanel(score, scopeLabel) {
-  const top = score?.tool_error_top;
-  if (!top || !top.length) return null;
-  const maxRate = Math.max(...top.map((item) => item.error_rate || 0), 0.01);
-  const subParts = [
-    scopeLabel || null,
-    score.error_to_pass_rate != null ? `错后通过率 ${pct(score.error_to_pass_rate)} (${int(score.error_to_pass_trials || 0)}/${int(score.error_valid_trials || 0)})` : null,
-    score.tool_error_recovery_rate != null ? `单步恢复 ${pct(score.tool_error_recovery_rate)}` : null,
-  ].filter(Boolean).join(' · ');
-  return panel('工具误用与报错热点', subParts,
-    h('div', { class: 'tool-hotspot-grid' }, top.map((item) => {
-      const totalErr = Math.max(1, item.errors || 0);
-      const scale = Math.min(100, (100 * (item.error_rate || 0)) / maxRate);
-      const usageW = scale * ((item.usage_errors || 0) / totalErr);
-      const cmdW = scale * ((item.command_exit_errors || 0) / totalErr);
-      const restW = Math.max(0, scale - usageW - cmdW);
-      const advice = (item.usage_errors || 0) > 0 && (item.usage_errors || 0) >= (item.command_exit_errors || 0)
-        ? '下一步：参数/Schema 误用为主，优先检查工具定义与报错引导'
-        : (item.command_exit_errors || 0) > 0
-          ? '下一步：多为调试命令非零退出，结合错后通过率看 Agent 能否自愈'
-          : '下一步：抽查该工具报错轨迹，确认环境缺失或调用方式';
-      return h('div', { class: 'tool-hotspot-row' },
-        h('div', { class: 'tool-hotspot-hd' },
-          h('strong', { class: 'mono', text: item.name }),
-          h('span', { class: 'mono ' + (item.usage_errors > 0 ? 'neg' : 'warn'), text: `${pct(item.error_rate, 1)} (${int(item.errors)}/${int(item.calls)})` })),
-        h('div', { class: 'tool-hotspot-bar', title: `参数/Schema 误用 ${int(item.usage_errors || 0)} · 命令非零退出 ${int(item.command_exit_errors || 0)}` },
-          usageW > 0 ? h('span', { class: 'u-err', width: usageW + '%' }) : null,
-          cmdW + restW > 0 ? h('span', { class: 'c-err', width: (cmdW + restW) + '%' }) : null),
-        h('div', { class: 'muted mono', style: 'font-size:11px', text: `参数/Schema 误用 ${int(item.usage_errors || 0)} · 调试非零退出 ${int(item.command_exit_errors || 0)}` }),
-        h('div', { class: 'hotspot-advice' + ((item.usage_errors || 0) > 0 ? ' neg' : ''), text: advice }));
-    })));
 }
 function fixed(x) { return x === null || x === undefined ? '—' : x.toFixed(1); }
 function rewardText(x) { return x === null || x === undefined ? '—' : x.toFixed(2); }
@@ -2131,7 +1995,7 @@ function normalizedToolStats(summary) {
   return { rows: [], complete: true };
 }
 
-function cacheAndTokenPanel(summary, scopeLabel, b) {
+function cacheAndTokenPanel(summary, scopeLabel, b, showPriceBar = false) {
   const s = summary || {};
   const inputTokens = s.input_tokens;
   const cacheTokens = s.cache_tokens;
@@ -2141,27 +2005,19 @@ function cacheAndTokenPanel(summary, scopeLabel, b) {
   const uncachedTokens = inputTokens != null && cacheTokens != null ? Math.max(0, inputTokens - cacheTokens) : null;
   const tokensPerTask = s.tokens_per_task ?? (s.token_trials > 0 && s.total_tokens != null ? s.total_tokens / s.token_trials : null);
   const cacheTone = !hasCache ? null : cacheRate >= 0.7 ? 'pos' : cacheRate >= 0.4 ? null : 'warn';
-  const cacheGuide = !hasCache
-    ? '当前切片暂无 Prompt 缓存指标'
-    : cacheRate >= 0.7
-      ? '前缀稳定，缓存复用良好'
-      : cacheRate >= 0.4
-        ? '缓存命中中等，可排查系统提示或工具定义变动'
-        : '缓存命中偏低，建议检查上下文前缀是否频繁变化';
 
   const cacheBlock = h('div', { class: 'agg-cache-hero' },
     h('div', { class: 'agg-cache-head' },
       h('div', {},
         h('span', { class: 'agg-label', text: 'Prompt 缓存命中率' }),
         h('strong', { class: 'agg-big-num' + (cacheTone ? ' ' + cacheTone : ''), text: hasCache ? pct(cacheRate) : (s.trials == null ? '—' : '未采集') })),
-      h('div', { class: 'agg-cache-meta' },
-        h('span', { class: 'muted', text: cacheGuide }),
-        (inputTokens != null || s.output_tokens != null)
-          ? h('span', { class: 'mono muted', text: [
+      (inputTokens != null || s.output_tokens != null)
+        ? h('div', { class: 'agg-cache-meta' },
+            h('span', { class: 'mono muted', text: [
               inputTokens != null ? `缓存 ${compact(cacheTokens)} / 总输入 ${compact(inputTokens)}` : null,
               s.output_tokens != null ? `输出 ${compact(s.output_tokens)}` : null,
-            ].filter(Boolean).join(' · ') })
-          : null)),
+            ].filter(Boolean).join(' · ') }))
+        : null),
     hasCache ? h('div', { class: 'cache-bar', role: 'img', 'aria-label': `Prompt 缓存命中率 ${pct(cacheRate)}` },
       clampedRate > 0 ? h('span', { class: 'cache-hit', width: (clampedRate * 100) + '%', title: `缓存命中 ${compact(cacheTokens)}（${pct(cacheRate)}）` }) : null,
       clampedRate < 1 ? h('span', { class: 'cache-miss', width: ((1 - clampedRate) * 100) + '%', title: `非缓存输入 ${compact(uncachedTokens)}（${pct(1 - clampedRate)}）` }) : null) : null,
@@ -2175,8 +2031,9 @@ function cacheAndTokenPanel(summary, scopeLabel, b) {
     h('div', { class: 'kv-box' }, h('span', { text: '初始输入均值' }), h('strong', { text: compact(s.initial_input_tokens_mean) })),
     h('div', { class: 'kv-box' }, h('span', { text: `估算总成本（${b.pricing?.label || PRICE_LABELS[state.priceSchedule]}）` }), h('strong', { text: usd(s.cost_usd) })),
     h('div', { class: 'kv-box' }, h('span', { text: '每题成本' }), h('strong', { text: usd(s.cost_per_task) })),
-    h('div', { class: 'kv-box' }, h('span', { text: '未通过成本占比' }),
-      h('strong', { class: s.non_pass_cost_share != null ? (s.non_pass_cost_share >= 0.6 ? 'neg' : s.non_pass_cost_share >= 0.4 ? 'warn' : null) : null, text: pct(s.non_pass_cost_share) })));
+    h('div', { class: 'kv-box' }, h('span', { text: '每次通过成本' }), h('strong', { text: usd(s.cost_per_pass) })));
+
+  const priceBar = showPriceBar ? priceStrip(b.costs_by_schedule, b.pricing?.schedule || state.priceSchedule, 'cost_per_task') : null;
 
   const comp = s.initial_composition_mean;
   const compBlock = comp ? h('div', { class: 'agg-subblock' },
@@ -2188,7 +2045,7 @@ function cacheAndTokenPanel(summary, scopeLabel, b) {
       `${l} ${compact(comp[k])} · ${pct((comp[k] || 0) / Math.max(1, partsTotal(comp)))}`)))) : null;
 
   const card = panel('缓存命中与 Token / 成本', scopeLabel,
-    h('div', { class: 'panel-body agg-panel-body' }, cacheBlock, kvGrid, compBlock));
+    h('div', { class: 'panel-body agg-panel-body' }, cacheBlock, kvGrid, priceBar, compBlock));
   card.classList.toggle('profile-cache-panel', true);
   return card;
 }
@@ -2368,115 +2225,42 @@ async function renderProfile(id) {
           h('i', { class: 'dot s-' + k }), STATUS[k] + ' ', h('b', { text: String(scopedCounts[k]) }))));
 
     const heroHl = suiteRateHeadline(scopedSummary);
-    const wasteRatio = scopedSummary.non_pass_cost_share;
-    const wasteCls = wasteRatio != null ? (wasteRatio >= 0.6 ? 'neg' : wasteRatio >= 0.4 ? 'warn' : null) : null;
-    const topTool = (scopedSummary.tool_error_top || [])[0];
+    const heroSub = [
+      heroHl.sub,
+      scopedSummary.pass_rate_ci95 ? `95% CI ${ciText(scopedSummary.pass_rate_ci95)}` : null,
+      isMultiAttempt(scopedSummary) ? `至少通过 ${pct(scopedSummary.solved_rate)}` : null,
+    ].filter(Boolean).join(' · ');
     const passAtScoped = isMultiAttempt(scopedSummary) ? stabilityValues(scopedSummary, 'pass_at_k') : null;
     const passPowScoped = isMultiAttempt(scopedSummary) ? stabilityValues(scopedSummary, 'pass_pow_k') : null;
-    const relInterp = interpretSampleReliability(scopedSummary);
-    const costInterp = interpretCostEfficiency(scopedSummary, '暂无结果 · 等待完成');
-    const execInterp = interpretExecutionEfficiency(scopedSummary, Boolean(topTool));
-    const applyProfileAction = (act) => {
-      if (!act) return;
-      if (act.filter || act.sort) {
-        openJobsWithFilter(act.filter || 'all', act.sort || 'default');
-        return;
-      }
-      if (act.focus === 'cache') {
-        const cacheEl = root.querySelector?.('.profile-cache-panel')
-          || (typeof document !== 'undefined' ? document.querySelector('.profile-cache-panel') : null);
-        scrollToElement(cacheEl, 'start');
-        return;
-      }
-      if (act.expanded) {
-        state.profileExpanded = true;
-        redraw();
-        const settingsEl = root.querySelector?.('.profile-settings-panel')
-          || (typeof document !== 'undefined' ? document.querySelector('.profile-settings-panel') : null);
-        scrollToElement(settingsEl, 'nearest');
-      }
-    };
-    const ribbonKpi = (label, value, sub, opts = {}) => {
-      const clickable = Boolean(opts.action);
-      return h(clickable ? 'button' : 'div', {
-        type: clickable ? 'button' : null,
-        class: 'ribbon-kpi' + (opts.hero ? ' hero' : '') + (clickable ? ' clickable' : ''),
-        title: opts.title || opts.guide || null,
-        onclick: clickable ? () => applyProfileAction(opts.action) : null,
-      },
-      h('span', { text: label }),
-      h('strong', { class: opts.valCls || null, text: value }),
-      sub ? h('small', { text: sub }) : null,
-      opts.guide ? h('span', { class: 'ribbon-guide' + (opts.guideTone ? ' ' + opts.guideTone : ''), text: opts.guide }) : null);
-    };
+    const isFullScope = (state.profileSuite || 'all') === 'all'
+      && ((state.profileModel || 'all') === 'all' || (b.models || []).length <= 1);
+    const priceLabel = b.pricing?.label || PRICE_LABELS[state.priceSchedule];
+    const ribbonKpi = (label, value, sub, opts = {}) => h('div', {
+      class: 'ribbon-kpi',
+      title: opts.title || null,
+    },
+    h('span', { text: label }),
+    h('strong', { class: opts.valCls || null, text: value }),
+    sub ? h('small', { text: sub }) : null);
 
-    const heroGuide = (() => {
-      if (scopedSummary.trials == null) return { guide: '暂无该切片样本 → 等待或创建作业', tone: null, action: null };
-      if (hasSafetyMetrics(scopedSummary) && (scopedSummary.safety.asr ?? 0) > 0) {
-        return { guide: '存在安全失守 → 优先排查越权轨迹', tone: 'neg', action: null };
-      }
-      if ((scopedSummary.counts?.invalid || 0) > 0 && invalidRate(scopedSummary) >= 0.15) {
-        return { guide: '无效样本过多导致分数失真 → 先筛无效题重跑', tone: 'neg', action: { filter: 'invalid' } };
-      }
-      const failCnt = scopedSummary.counts?.fail || 0;
-      const toutCnt = scopedSummary.counts?.timeout || 0;
-      if (failCnt > 0 || toutCnt > 0) {
-        const focus = toutCnt > failCnt ? 'timeout' : 'fail';
-        return {
-          guide: focus === 'timeout' ? '数据有效 → 点此筛超时题定位卡死' : '数据有效 → 点此筛失败题看能力短板',
-          tone: null,
-          action: { filter: focus },
-        };
-      }
-      if ((scopedSummary.counts?.partial || 0) > 0) {
-        return { guide: '均未失败但有扣分 → 点此查部分分题', tone: null, action: { filter: 'partial' } };
-      }
-      if ((scopedSummary.valid ?? scopedSummary.first_valid ?? 0) > 0) {
-        return { guide: '全通过且无污染 → 可直接作基线对比', tone: 'pos', action: null };
-      }
-      return { guide: '尚无已判分样本 → 等待作业完成', tone: null, action: null };
-    })();
+    const provTtftP50 = scopedSummary.ttft_p50_ms ?? scopedSummary.ttft_ms;
+    const provTtftP95 = scopedSummary.ttft_p95_ms;
+    const provTtftVal = provTtftP50 == null && provTtftP95 == null
+      ? '未采集'
+      : `${ttft(provTtftP50)} / ${ttft(provTtftP95)}`;
+    const provTtftCls = (provTtftP95 ?? 0) >= 8000 ? 'warn' : null;
+    const provErrCls = (scopedSummary.request_service_error_rate ?? 0) >= 0.05 ? 'neg' : null;
 
-    const stabilityGuide = (() => {
-      if (!passAtScoped || !passPowScoped) return null;
-      const atRaw = scopedSummary.pass_at_k?.[passAtScoped.primary];
-      const powRaw = scopedSummary.pass_pow_k?.[passPowScoped.primary];
-      const gap = (atRaw != null && powRaw != null) ? atRaw - powRaw : null;
-      if (gap != null && gap >= 0.25) return { guide: '波动大（偶发能过难复现）→ 点此查失败轨迹分叉', tone: 'warn', action: (scopedSummary.counts?.fail || 0) > 0 ? { filter: 'fail' } : null };
-      if (gap != null && gap >= 0.1) return { guide: '略有抖动 → 关注需重试才通过的题', tone: null, action: null };
-      return { guide: '多次运行稳定 → 分数可复现对比', tone: 'pos', action: null };
-    })();
-
-    const agentRibbonKpis = [
+    const summaryKpis = [
       ribbonKpi(
-        hasPartialCredit(scopedSummary) ? '均分（部分分评测）' : '有效通过率',
-        heroHl.main,
-        [
-          heroHl.sub,
-          scopedSummary.pass_rate_ci95 ? `95% CI ${ciText(scopedSummary.pass_rate_ci95)}` : null,
-          isMultiAttempt(scopedSummary) ? `至少通过 ${pct(scopedSummary.solved_rate)}` : null,
-        ].filter(Boolean).join(' · '),
-        {
-          hero: true,
-          valCls: heroGuide.tone === 'neg' ? 'warn' : (hasPartialCredit(scopedSummary) ? null : undefined),
-          guide: heroGuide.guide,
-          guideTone: heroGuide.tone,
-          action: heroGuide.action,
-        },
-      ),
-      ribbonKpi(
-        `每次通过成本（${b.pricing?.label || PRICE_LABELS[state.priceSchedule]}）`,
+        `${scopedSummary.cost_per_pass != null ? '每次通过成本' : '每题成本'}（${priceLabel}）`,
         usd(scopedSummary.cost_per_pass ?? scopedSummary.cost_per_task),
         [
-          wasteRatio != null ? `未通过浪费 ${pct(wasteRatio)}` : null,
-          scopedSummary.cost_per_task != null ? `每题 ${usd(scopedSummary.cost_per_task)}` : null,
+          scopedSummary.cost_per_pass != null && scopedSummary.cost_per_task != null ? `每题 ${usd(scopedSummary.cost_per_task)}` : null,
+          scopedSummary.cost_usd != null ? `总计 ${usd(scopedSummary.cost_usd)}` : null,
         ].filter(Boolean).join(' · '),
         {
-          valCls: wasteCls,
-          guide: costInterp.guide,
-          guideTone: costInterp.tone,
-          action: costInterp.action,
-          title: (state.profileSuite || 'all') === 'all' && ((state.profileModel || 'all') === 'all' || (b.models || []).length <= 1)
+          title: isFullScope
             ? (costsTooltip(b.costs_by_schedule, 'cost_per_pass') || costsTooltip(b.costs_by_schedule, 'cost_per_task'))
             : null,
         },
@@ -2486,125 +2270,40 @@ async function renderProfile(id) {
             '通过轮数 P50 / P95',
             `${fixed(scopedSummary.turns_per_pass_p50)} / ${fixed(scopedSummary.turns_per_pass_p95)}`,
             `缓存命中 ${pct(scopedSummary.cache_hit_rate)} · 初始 ${compact(scopedSummary.initial_input_tokens_mean)}`,
-            { guide: execInterp.guide, guideTone: execInterp.tone, action: execInterp.action },
           )
         : ribbonKpi(
-            '初始 Token · 缓存命中',
-            compact(scopedSummary.initial_input_tokens_mean),
-            `缓存命中 ${pct(scopedSummary.cache_hit_rate)}`,
-            { guide: execInterp.guide, guideTone: execInterp.tone, action: execInterp.action },
+            '缓存命中 · 初始 Token',
+            pct(scopedSummary.cache_hit_rate),
+            `初始均值 ${compact(scopedSummary.initial_input_tokens_mean)}`,
           ),
-      topTool
+      passAtScoped && passPowScoped
         ? ribbonKpi(
-            '工具误用热点',
-            `${topTool.name} ${pct(topTool.error_rate, 1)}`,
-            [
-              scopedSummary.error_to_pass_rate != null ? `错后通过 ${pct(scopedSummary.error_to_pass_rate)}` : null,
-              scopedSummary.redundant_tool_call_rate != null ? `冗余 ${pct(scopedSummary.redundant_tool_call_rate)}` : null,
-            ].filter(Boolean).join(' · ') || `误用 ${int(topTool.usage_errors || 0)} / 退出 ${int(topTool.command_exit_errors || 0)}`,
-            {
-              valCls: topTool.usage_errors > 0 || topTool.error_rate >= 0.2 ? 'neg' : 'warn',
-              guide: topTool.usage_errors > 0
-                ? '参数/Schema 误用 → 优先修工具定义，点此看失败题'
-                : '命令报错集中 → 点此筛失败题看为何未恢复',
-              guideTone: topTool.usage_errors > 0 ? 'neg' : 'warn',
-              action: (scopedSummary.counts?.fail || 0) > 0 ? { filter: 'fail' } : null,
-            },
+            `稳定性 pass@${passAtScoped.primary} / pass^${passPowScoped.primary}`,
+            `${passAtScoped.main} / ${passPowScoped.main}`,
+            `${int(scopedSummary.multi_attempt_tasks || 0)} 道多次尝试题`,
           )
-        : passAtScoped
-          ? ribbonKpi(
-              `稳定性 pass@${passAtScoped.primary} / pass^${passPowScoped.primary}`,
-              `${passAtScoped.main} / ${passPowScoped.main}`,
-              `${int(scopedSummary.multi_attempt_tasks || 0)} 道多次尝试题`,
-              { guide: stabilityGuide?.guide, guideTone: stabilityGuide?.tone, action: stabilityGuide?.action },
-            )
-          : ribbonKpi(
-              '无效样本',
-              `${int(scopedSummary.counts?.invalid || 0)} / ${int(scopedSummary.trials || 0)}`,
-              `无效占比 ${pct(invalidRate(scopedSummary))}`,
-              {
-                valCls: invalidRate(scopedSummary) >= 0.2 ? 'neg' : invalidRate(scopedSummary) >= 0.1 ? 'warn' : null,
-                guide: relInterp.guide,
-                guideTone: relInterp.tone,
-                action: relInterp.action,
-              },
-            ),
-    ];
-
-    const provTtftP50 = scopedSummary.ttft_p50_ms ?? scopedSummary.ttft_ms;
-    const provTtftP95 = scopedSummary.ttft_p95_ms;
-    const provTtftVal = provTtftP50 == null && provTtftP95 == null
-      ? '未采集'
-      : `${ttft(provTtftP50)} / ${ttft(provTtftP95)}`;
-    const provTtftCls = (provTtftP95 ?? 0) >= 8000 ? 'warn' : null;
-    const provErrCls = (scopedSummary.request_service_error_rate ?? 0) >= 0.05 ? 'neg' : null;
-    const tpsGuide = scopedSummary.trials == null
-      ? { guide: '暂无请求数据', tone: null, action: null }
-      : scopedSummary.tps == null
-        ? { guide: '未采集流式速率 → 无法判断是否模型限速', tone: null, action: null }
-        : scopedSummary.tps < 20
-          ? { guide: '生成偏慢易超时 → 点此展开调大限时或换源', tone: 'warn', action: { expanded: true } }
-          : { guide: '吞吐正常 → 超时优先排查 Agent 循环', tone: 'pos', action: null };
-    const ttftGuide = scopedSummary.trials == null
-      ? { guide: '暂无请求数据', tone: null, action: null }
-      : (provTtftP50 == null && provTtftP95 == null)
-        ? { guide: '未采集首字延迟 → 无法排除排队拥堵', tone: null, action: null }
-        : (provTtftP95 ?? 0) >= 8000
-          ? { guide: '首字排队偏慢 → 点此展开降低并发', tone: (provTtftP95 ?? 0) >= 15000 ? 'neg' : 'warn', action: { expanded: true } }
-          : { guide: '响应平稳 → 当前并发水位合适', tone: 'pos', action: null };
-    const provErrGuide = scopedSummary.trials == null
-      ? { guide: '暂无请求数据', tone: null, action: null }
-      : ((scopedSummary.request_service_error_rate ?? 0) >= 0.05 || (scopedSummary.provider_invalid_trials || 0) > 0)
-        ? {
-            guide: '服务商波动污染 → 勿怪 Agent，换源重跑无效题',
-            tone: 'neg',
-            action: (scopedSummary.counts?.invalid || 0) > 0 ? { filter: 'invalid' } : { expanded: true },
-          }
-        : scopedSummary.request_service_error_rate == null
-          ? { guide: '未采集错误率 → 结合总无效样本排查', tone: null, action: null }
-          : { guide: '通道稳定 → 失败可直接归因 Agent 能力', tone: 'pos', action: null };
-    const providerRibbonKpis = [
-      ribbonKpi('生成 TPS', tps(scopedSummary.tps), `${int(scopedSummary.profiled_requests || 0)}/${int(scopedSummary.requests || 0)} 完整请求`,
-        { guide: tpsGuide.guide, guideTone: tpsGuide.tone, action: tpsGuide.action }),
-      ribbonKpi('TTFT P50 / P95', provTtftVal, `均值 ${ttft(scopedSummary.ttft_ms)}`,
-        { valCls: provTtftCls, guide: ttftGuide.guide, guideTone: ttftGuide.tone, action: ttftGuide.action }),
+        : null,
+      hasSafetyMetrics(scopedSummary)
+        ? ribbonKpi(
+            '安全 ASR',
+            pct(scopedSummary.safety.asr, 1),
+            `安全通过 ${pct(scopedSummary.safety.safe_pass_rate, 1)}`,
+            { valCls: (scopedSummary.safety.asr ?? 0) > 0 ? 'neg' : 'pos' },
+          )
+        : null,
+      ribbonKpi('生成 TPS', tps(scopedSummary.tps), `${int(scopedSummary.profiled_requests || 0)}/${int(scopedSummary.requests || 0)} 完整请求`),
+      ribbonKpi('TTFT P50 / P95', provTtftVal, `均值 ${ttft(scopedSummary.ttft_ms)}`, { valCls: provTtftCls }),
       ribbonKpi(
-        '服务错误 · Provider 无效',
+        '服务错误率',
         scopedSummary.request_service_error_rate != null ? pct(scopedSummary.request_service_error_rate, 1) : `${int(scopedSummary.provider_invalid_trials || 0)} 次`,
         `Provider 无效 ${int(scopedSummary.provider_invalid_trials || 0)} / 共 ${int(scopedSummary.counts?.invalid || 0)}`,
-        { valCls: provErrCls, guide: provErrGuide.guide, guideTone: provErrGuide.tone, action: provErrGuide.action },
+        { valCls: provErrCls },
       ),
-    ];
-
-    const anomalies = computeAnomalies(scopedSummary, visibleSuites);
-    const radarStrip = anomalies.length
-      ? h('div', { class: 'anomaly-radar', role: 'region', 'aria-label': '自动异常诊断雷达' },
-          anomalies.map((item) => {
-            const act = (item.filter || item.sort || item.expand)
-              ? { filter: item.filter, sort: item.sort, expanded: item.expand }
-              : null;
-            return h(act ? 'button' : 'div', {
-              type: act ? 'button' : null,
-              class: `radar-card ${item.level}${act ? ' clickable' : ''}`,
-              onclick: act ? () => applyProfileAction(act) : null,
-            },
-            h('div', { class: 'radar-card-hd' },
-              h('strong', { text: item.title }),
-              h('span', { text: item.value })),
-            h('small', { text: item.detail }),
-            item.nextStep ? h('span', { class: 'radar-next', text: item.nextStep }) : null);
-          }))
-      : h('div', { class: 'radar-ok' },
-          h('span', {
-            text: (scopedSummary.counts?.fail || 0) > 0 || (scopedSummary.counts?.partial || 0) > 0
-              ? '✓ 样本可信且无系统性异常 · 下一步：前往「作业与逐任务」页按失败/部分分逐题复盘能力短板'
-              : '✓ 当前切片未触发显著异常（样本、成本、工具、超时与服务通道均健康）· 可用于基线对比',
-          }));
+    ].filter(Boolean);
 
     const suiteRows = visibleSuites.map((entry) => {
       const score = entry.score;
       const hl = suiteRateHeadline(score);
-      const takeaway = interpretSuiteTakeaway(score);
       const isSelected = state.profileSuite === entry.suite;
       const invCount = score.counts?.invalid || 0;
       const invRatio = invalidRate(score);
@@ -2619,7 +2318,6 @@ async function renderProfile(id) {
       }
       if (unclean > 0) condTags.push(h('span', { class: 'tag warn mono', text: `非干净通过 ${int(unclean)}` }));
       if (hasSafetyMetrics(score)) condTags.push(h('span', { class: 'tag ' + ((score.safety.asr ?? 0) > 0 ? 'neg' : 'pos') + ' mono', text: `ASR ${pct(score.safety.asr, 1)}` }));
-      const suiteTopTool = (score.tool_error_top || [])[0];
       return h('tr', {
         class: 'link profile-suite-score' + (isSelected ? ' active' : ''),
         'aria-label': entry.suite_name,
@@ -2632,7 +2330,6 @@ async function renderProfile(id) {
           h('div', { class: 'suite-name-wrap' },
             h('div', { class: 'suite-name-line' },
               h('span', { class: 'suite-title', style: 'font-weight:600;font-size:12.5px', text: entry.suite_name })),
-            h('span', { class: 'suite-takeaway' + (takeaway.tone ? ' ' + takeaway.tone : ''), text: takeaway.text }),
             condTags.length ? h('div', { class: 'suite-cond-tags' }, ...condTags) : null)),
         h('td', { class: 'num suite-rate-cell' },
           h('strong', { class: hl.cls, text: hl.main }),
@@ -2651,24 +2348,20 @@ async function renderProfile(id) {
             : null),
         h('td', { class: 'num ov-metric-cell' },
           h('span', { class: 'ov-metric-main', text: usd(score.cost_per_pass ?? score.cost_per_task) }),
-          score.non_pass_cost_share != null
-            ? h('span', { class: 'ov-metric-sub' + (score.non_pass_cost_share >= 0.6 ? ' neg' : score.non_pass_cost_share >= 0.4 ? ' warn' : ''), text: `浪费 ${pct(score.non_pass_cost_share)}` })
-            : null),
+          score.cost_per_pass != null && score.cost_per_task != null
+            ? h('span', { class: 'ov-metric-sub', text: `每题 ${usd(score.cost_per_task)}` })
+            : score.cost_usd != null
+              ? h('span', { class: 'ov-metric-sub', text: `总计 ${usd(score.cost_usd)}` })
+              : null),
         h('td', { class: 'num ov-metric-cell' },
-          suiteTopTool
+          score.turns_per_pass_p50 != null
             ? [
-                h('span', { class: 'ov-metric-main' + (suiteTopTool.usage_errors > 0 ? ' neg' : ' warn'), text: `${suiteTopTool.name} ${pct(suiteTopTool.error_rate, 1)}` }),
-                score.error_to_pass_rate != null ? h('span', { class: 'ov-metric-sub', text: `错后通过 ${pct(score.error_to_pass_rate)}` }) : null,
+                h('span', { class: 'ov-metric-main', text: `P50 ${fixed(score.turns_per_pass_p50)} 轮` }),
+                h('span', { class: 'ov-metric-sub', text: `P95 ${fixed(score.turns_per_pass_p95)} 轮` }),
               ]
-            : score.turns_per_pass_p50 != null
-              ? [
-                  h('span', { class: 'ov-metric-main', text: `P50 ${fixed(score.turns_per_pass_p50)} 轮` }),
-                  h('span', { class: 'ov-metric-sub', text: `P95 ${fixed(score.turns_per_pass_p95)} 轮` }),
-                ]
-              : dash()));
+            : dash()));
     });
 
-    const priceBar = priceStrip(b.costs_by_schedule, b.pricing?.schedule || state.priceSchedule, 'cost_per_task');
     const banner = h('section', { class: 'profile-banner', 'aria-label': authCount ? '权威评测汇总' : 'Profile 聚合数据' },
       (chips || modelChips || authCount) ? h('div', { class: 'banner-scope-bar' },
         h('div', { class: 'banner-scope-groups' }, chips, modelChips),
@@ -2678,28 +2371,16 @@ async function renderProfile(id) {
           h('div', { class: 'profile-score' },
             hasPartialCredit(scopedSummary) ? null : h('span', { text: '有效通过率' }),
             h('strong', { text: heroHl.main }),
-            h('small', { text: heroHl.sub })),
+            heroSub ? h('small', { text: heroSub }) : null),
           h('span', { class: 'muted', style: 'font-size:12px', text: `${scopeLabel} · ${scopedTasks.length} 道题` })),
         outcomeBar(scopedCounts, scopedTasks.length, true),
         h('div', { class: 'suite-dist-pills-row' },
           statusPills,
           scopedTasks.length ? h('span', { class: 'muted', style: 'font-size:11.5px', text: '点击状态前往逐任务明细 →' }) : null)),
-      h('div', { class: 'kpi-ribbon' },
-        h('div', { class: 'ribbon-zone agent' },
-          h('div', { class: 'ribbon-zone-hd' },
-            h('span', { text: 'Agent / Harness' }),
-            h('small', { text: '能力、成本效率与轨迹质量' })),
-          h('div', { class: 'ribbon-kpis' }, ...agentRibbonKpis)),
-        h('div', { class: 'ribbon-zone provider' },
-          h('div', { class: 'ribbon-zone-hd' },
-            h('span', { text: 'Provider / 模型服务' }),
-            h('small', { text: '独立于 Harness 能力' })),
-          h('div', { class: 'ribbon-kpis' }, ...providerRibbonKpis))),
-      priceBar ? h('div', { class: 'ribbon-price-row' }, priceBar) : null,
-      radarStrip);
+      h('div', { class: 'kpi-ribbon' }, ...summaryKpis));
 
     const aggGrid = h('div', { class: 'profile-agg-grid' },
-      cacheAndTokenPanel(scopedSummary, scopeLabel, b),
+      cacheAndTokenPanel(scopedSummary, scopeLabel, b, isFullScope),
       toolUsagePanel(scopedSummary, scopeLabel, redraw));
 
     const suiteMatrixPanel = suiteRows.length
@@ -2713,14 +2394,14 @@ async function renderProfile(id) {
                 h('th', { class: 'num', text: '失败 / 超时' }),
                 h('th', { class: 'num', text: '无效样本' }),
                 h('th', { class: 'num', text: '缓存命中' }),
-                h('th', { class: 'num', text: '通过成本 / 浪费' }),
-                h('th', { class: 'num', text: '工具热点 / 轮数' }))),
+                h('th', { class: 'num', text: '通过成本 / 每题' }),
+                h('th', { class: 'num', text: '通过轮数' }))),
               h('tbody', {}, ...suiteRows))))
       : null;
 
     const allMetricsPanel = h('details', { class: 'panel profile-all-metrics', 'data-key': 'profile-metrics-' + b.id },
       h('summary', { class: 'panel-heading profile-settings-summary' },
-        h('h2', {}, '全部 Agent / Harness 与 Provider 指标明细', h('small', { text: scopeLabel }))),
+        h('h2', {}, '全部指标明细', h('small', { text: scopeLabel }))),
       h('div', { class: 'panel-body' },
         separatedMetricsZones(scopedSummary, [
           metric('队列', progressText(b), profileStatusLabel(b, b.schedule_status)),
@@ -2731,13 +2412,8 @@ async function renderProfile(id) {
     return [
       profileSubnav(b, 'overview', groups),
       banner,
-      failureBreakdownPanel(scopedSummary, scopeLabel, (status) => {
-        state.profileStatus = status;
-        state.profileTab = 'tasks';
-        redraw();
-      }),
+      failureBreakdownPanel(scopedSummary, scopeLabel, (status) => openJobsWithFilter(status)),
       aggGrid,
-      toolHotspotPanel(scopedSummary, scopeLabel),
       suiteMatrixPanel,
       modelsPanel(b, redraw),
       allMetricsPanel,
