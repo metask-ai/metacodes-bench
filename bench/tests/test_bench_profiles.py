@@ -3016,6 +3016,51 @@ class ModelPriceTest(unittest.TestCase):
             finally:
                 wb.close()
 
+    def test_recorded_schedule_prices_trials_without_a_metacodes_cost_at_the_run_price(self):
+        from bench.harbor.bench import prices
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jobs_dir = root / "jobs"
+            cfg = root / "workbench.json"
+            atomic_json(cfg, {"model_prices": "off"})
+            job = jobs_dir / "or-job"
+            _write(job / "config.json", {
+                "agents": [{"name": "metacodes", "model_name": "metask/DeepSeek-V4.1-Flash-1017"}],
+                "datasets": [{"name": "terminal-bench/terminal-bench-2-1"}],
+                "n_attempts": 2, "n_concurrent_trials": 1,
+            })
+            _write(job / "result.json", {
+                "started_at": "2026-11-26T00:00:00Z", "finished_at": "2026-11-26T00:10:00Z", "n_total_trials": 2,
+            })
+            _write(jobs_dir / ".bench-runs" / "or-job.json", {
+                "name": "or-job", "status": "finished", "suite": "terminal-bench-2.1",
+                "model": "metask/DeepSeek-V4.1-Flash-1017",
+                "model_price": {"openrouter_id": "deepseek/deepseek-v4.1-flash-1017",
+                                "input": 0.15, "output": 0.6, "cached_input": 0.003},
+            })
+            trial_cost = 1.0 * 0.15 + 0.05 * 0.6 + 1.0 * 0.003
+            for name, cost in (("fix-git__a", trial_cost), ("fix-git__b", None)):
+                trial = job / name
+                _write(trial / "config.json", {})
+                _write(trial / "result.json", {
+                    "task_name": "terminal-bench/fix-git",
+                    "started_at": "2026-11-26T00:00:00Z", "finished_at": "2026-11-26T00:05:00Z",
+                    "agent_result": {"n_input_tokens": 2_000_000, "n_cache_tokens": 1_000_000,
+                                     "n_output_tokens": 50_000, "cost_usd": cost},
+                    "verifier_result": {"rewards": {"reward": 0.0}},
+                })
+            wb = Workbench(data.Library([jobs_dir]), RunManager(jobs_dir, cfg))
+            try:
+                wb.library.sync()
+                view = wb.job("or-job")
+                costs = view["costs_by_schedule"]
+                self.assertAlmostEqual(costs["recorded"]["cost_usd"], 2 * trial_cost, places=6)
+                self.assertAlmostEqual(costs["recorded"]["cost_per_task"], costs["openrouter"]["cost_per_task"], places=6)
+                unpriced = wb.trial("or-job", "fix-git__b", price=prices.RECORDED)
+                self.assertAlmostEqual(unpriced["row"]["cost_usd"], trial_cost, places=6)
+            finally:
+                wb.close()
+
     def test_remote_worker_summary_repricing_matches_row_repricing_for_cache_write_and_mixed_statuses(self):
         from bench.harbor.bench import prices, results
         from bench.harbor.bench.workbench import _reprice_view, board_job

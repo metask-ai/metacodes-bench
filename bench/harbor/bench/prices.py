@@ -215,13 +215,20 @@ def rate_for(
                 "model_id": found["openrouter_id"],
                 **{k: v for k, v in found.items() if k in FIELDS},
             }
-        if isinstance(recorded_price, dict) and recorded_price.get("input") is not None and recorded_price.get("output") is not None:
-            return {
-                "schedule": OPENROUTER,
-                "model_id": recorded_price.get("openrouter_id") or model,
-                **{k: v for k, v in recorded_price.items() if k in FIELDS and v is not None},
-            }
+        return recorded_rate(OPENROUTER, model, recorded_price)
+    if schedule == RECORDED:
+        return recorded_rate(RECORDED, model, recorded_price)
     return None
+
+
+def recorded_rate(schedule: str, model: str, recorded_price: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not isinstance(recorded_price, dict) or recorded_price.get("input") is None or recorded_price.get("output") is None:
+        return None
+    return {
+        "schedule": schedule,
+        "model_id": recorded_price.get("openrouter_id") or model,
+        **{k: v for k, v in recorded_price.items() if k in FIELDS and v is not None},
+    }
 
 
 def token_bucket(
