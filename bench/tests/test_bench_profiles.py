@@ -1615,6 +1615,54 @@ class ProfileTest(unittest.TestCase):
             cli.main(['info', '--state-dir', str(state), '--bundle', str(self.root / 'bundle'), '--json'])
         self.assertEqual(json.loads((state / 'bench' / 'workbench.json').read_text())['bundle_source'], source)
 
+    def test_shared_task_runs_once_and_counts_in_both_suites(self):
+        tb = 'terminal-bench-2.1'
+        fhe = 'frontier-harness-eval-1.1'
+        items = [{'suite': tb, 'tasks': ['terminal-bench/fix-git']}, {'suite': fhe, 'tasks': ['fix-git']}]
+        created = self.client.request('api/profiles/run', self.request(items=items))
+        item, = self.wait_profile(created['id'])['items']
+        self.assertEqual(item['shared_tasks'], {tb: ['fix-git']})
+        self.assertEqual(len(self.manager.runs()), 1)
+        view = self.client.request('api/profile?id=' + created['id'])
+        self.assertEqual(view['summary']['trials'], 1)
+        self.assertEqual({s['suite']: s['summary']['valid'] for s in view['by_suite']}, {tb: 1, fhe: 1})
+        task, = view['tasks']
+        self.assertEqual(task['shared_suites'], {tb: 'Terminal-Bench 2.1'})
+        board = self.client.request('api/leaderboard?suite=' + tb)
+        self.assertEqual([entry['tasks'] for entry in board['self_board']['jobs']], [1])
+        for query in ('', '&suite=' + tb, '&suite=' + fhe):
+            trace = self.client.request('api/task-traces?task=fix-git' + query)
+            self.assertEqual({s['id'] for s in trace['suites']}, {tb, fhe})
+            group, = trace['groups']
+            self.assertEqual([t['job'] for t in group['trials']], [item['run']])
+        self.client.request('api/profiles/run', self.request(items=items[:1]))
+        self.wait_profile(created['id'])
+        view = self.client.request('api/profile?id=' + created['id'])
+        self.assertEqual(view['summary']['trials'], 2)
+        self.assertEqual({t['suite'] for t in view['tasks']}, {tb, fhe})
+        self.assertFalse(any(t.get('shared_suites') for t in view['tasks']))
+
+    def test_queue_merges_only_identical_packages_per_model(self):
+        native = self.root / 'provider.json'
+        config = json.loads(native.read_text())
+        config['custom_providers']['tokenjoy']['models'].append({'request_model_id': 'other-model'})
+        atomic_json(native, config)
+        models = ['tokenjoy/test-model', 'tokenjoy/other-model']
+        items = [{'suite': sid, 'tasks': list(suites.get(sid).tasks)} for sid in (
+            'frontier-harness-eval-1.1', 'terminal-bench-2.1', 'terminal-bench-4.1', 'aime-2025', 'aime')]
+        manager = self.manager.profiles
+        for choices in (items, items[::-1]):
+            planned = manager.plan(manager.target({}), {'attempts': 3}, choices, models)
+            for model in models:
+                jobs = {i['suite']: i for i in planned if i['model'] == model}
+                self.assertEqual({sid: len(i['tasks']) for sid, i in jobs.items()},
+                                 {'frontier-harness-eval-1.1': 62, 'terminal-bench-2.1': 44,
+                                  'terminal-bench-4.1': 25, 'aime': 60})
+                self.assertEqual(len(jobs['aime']['shared_tasks']['aime-2025']), 30)
+                for item in jobs.values():
+                    self.assertEqual(item['request']['tasks'], item['tasks'])
+                    self.assertEqual(item['request']['attempts'], 3)
+
     def test_one_queue_runs_every_dataset_with_each_model(self):
         native = self.root / 'provider.json'
         config = json.loads(native.read_text())

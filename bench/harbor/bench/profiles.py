@@ -445,7 +445,20 @@ class ProfileManager:
                     run_request["max_tokens"] = request["max_tokens"]
                 label = suite.name if len(models) == 1 else f"{suite.name} · {model}"
                 planned.append(self.planned(target, run_request, request.get("executor"), label))
-        return planned
+        owners = {}
+        for item in sorted(planned, key=lambda entry: entry["suite"]):
+            namespace = suites.task_namespace(suites.get(item["suite"]))
+            route = json.dumps(item["route"], sort_keys=True)
+            remaining = []
+            for task in item["tasks"]:
+                key = (namespace, task, item["model"], item["executor"], route)
+                owner = owners.setdefault(key, item)
+                if owner is item:
+                    remaining.append(task)
+                else:
+                    owner.setdefault("shared_tasks", {}).setdefault(item["suite"], []).append(task)
+            item["tasks"] = item["request"]["tasks"] = remaining
+        return [item for item in planned if item["tasks"]]
 
     def launch_now(self, request: Any) -> Dict[str, Any]:
         """One dataset started at once, on the profile of the configured
