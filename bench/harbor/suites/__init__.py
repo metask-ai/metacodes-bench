@@ -293,7 +293,7 @@ SUITES: Tuple[Suite, ...] = (
     Suite("terminal-bench-2.1", "long-horizon-coding", "Terminal-Bench 2.1",
           "89 道终端工程任务（编译、调试、运维、数据、ML、安全等），每题独立容器运行，任务自带测试脚本判定是否完成；"
           "2.1 版修订了部分题目内容",
-          HARBOR_REGISTRY, dataset="terminal-bench/terminal-bench-2-1",
+          HARBOR_REGISTRY, dataset="terminal-bench/terminal-bench-2-1@6",
           filter_prefix="terminal-bench/", tasks=TERMINAL_BENCH_2,
           default_tasks=TERMINAL_BENCH_SAMPLE, max_tasks=89),
     Suite("terminal-bench-2.0", "long-horizon-coding", "Terminal-Bench 2.0",
@@ -735,6 +735,15 @@ def dataset_info(suite: Suite, ctx: Context) -> Optional[dict]:
     return info
 
 
+def task_namespace(suite: Suite) -> str:
+    if suite.runner != HARBOR_REGISTRY:
+        return suite.id
+    dataset = suite.dataset
+    if dataset == "terminal-bench/terminal-bench-2-1@6":
+        dataset = "frontier-harness-eval/frontier-harness-eval@v1.1.0"
+    return dataset + ":" + suite.filter_prefix
+
+
 def public(suite: Suite, ctx: Context, common_reasons=()) -> dict:
     suite = resolved(suite)
     reasons = list(common_reasons) + readiness(suite, ctx)
@@ -759,7 +768,7 @@ def public(suite: Suite, ctx: Context, common_reasons=()) -> dict:
             "judge": shown_judge, "judge_config": judge_config,
             "description": suite.description, "runner": suite.runner,
             "dataset": suite.dataset or None, "dataset_config": dataset_info(suite, ctx),
-            "task_count": count,
+            "task_count": count, "task_namespace": task_namespace(suite),
             "default_tasks": list(suite.default_tasks), "max_tasks": suite.max_tasks,
             "max_concurrency": suite.max_concurrency, "arch": suite.arch or None,
             "available": suite.runner != HARBOR_LOCAL or adapter_module(suite) is not None,

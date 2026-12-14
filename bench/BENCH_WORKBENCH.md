@@ -158,7 +158,7 @@ default sample. The catalog is `bench/harbor/suites/__init__.py`.
 | Scope | Category | Suite id | Runner | Harbor 0.26 source | Tasks (cap per launch) |
 |---|---|---|---|---|---|
 | Agent 核心能力支柱 | 长程编码与终端工程 (`long-horizon-coding`) | `frontier-harness-eval-1.1` | harbor-registry | `-d frontier-harness-eval/frontier-harness-eval@v1.1.0` | 62 (62) |
-| Agent 核心能力支柱 | 长程编码与终端工程 (`long-horizon-coding`) | `terminal-bench-2.1` | harbor-registry | `-d terminal-bench/terminal-bench-2-1` | 89 (89) |
+| Agent 核心能力支柱 | 长程编码与终端工程 (`long-horizon-coding`) | `terminal-bench-2.1` | harbor-registry | `-d terminal-bench/terminal-bench-2-1@6` | 89 (89) |
 | Agent 核心能力支柱 | 长程编码与终端工程 (`long-horizon-coding`) | `terminal-bench-2.0` *(历史兼容)* | harbor-registry | `-d terminal-bench@2.0` | 89 (89) |
 | Agent 核心能力支柱 | 长程编码与终端工程 (`long-horizon-coding`) | `swe-bench-pro` | harbor-registry | `-d scale-ai/swe-bench-pro@2` | 731 (731) |
 | Agent 核心能力支柱 | 长程编码与终端工程 (`long-horizon-coding`) | `swe-bench-verified` | harbor-registry | `-d swe-bench/swe-bench-verified@2` | 500 (500) |
@@ -2721,6 +2721,18 @@ and the private service receipt.
 A single launch runs only while no other run or profile queue is active; the datasets of queued profiles run side by side. Failed launches have their own
 durable receipt even when Harbor could not create a job. A stale worker is
 shown as interrupted. Closing the browser or CLI does not stop the worker.
+Within one submission, a profile runs each identical task package once per
+model and requested attempt. The selection count and overall costs reflect
+physical attempts. Each selected suite still receives the result. A fresh
+submission starts new attempts. The queue stores shared membership on the
+item that runs the task, so retries use the same assignment.
+
+Terminal-Bench 2.1 revision 6 and FrontierHarness Eval v1.1.0 share 45
+identical Harbor task content hashes. Selecting both in full runs 106 tasks.
+AIME 2025 also shares its 30 tasks with AIME 2024–2025. Terminal-Bench 2.0
+and 4.1 use separate task versions. When updating a dataset reference,
+compare the Harbor task hashes before sharing its task namespace.
+
 Jobs refresh every ten seconds while active; per-trial trajectories become
 available when Harbor copies the agent logs back from the container.
 

@@ -244,7 +244,7 @@ def _run_order_key(item, name, item_pos, run_pos, views):
     return (0, started, item_pos, run_pos)
 
 
-def _merge_run(item, name, is_last, views, latest, history=None, pinned=None):
+def _merge_run(item, name, is_last, views, latest, history=None, pinned=None, suite=None):
     view = views.get(name)
     if view is None:
         return
@@ -261,7 +261,9 @@ def _merge_run(item, name, is_last, views, latest, history=None, pinned=None):
         by_task.setdefault(row["task"], []).append(row)
     by_task.update(view.get("task_summaries") or {})
     for task, rows in by_task.items():
-        key = (item["suite"], item.get("model"), task)
+        if suite and task not in item["shared_tasks"][suite]:
+            continue
+        key = (suite or item["suite"], item.get("model"), task)
         if pinned is not None and name != pinned:
             previous = history.setdefault(key, [])
             if name not in previous:
@@ -362,8 +364,25 @@ def latest_results(record, views):
     entries.sort(key=lambda entry: entry[0])
     latest, history = {}, {}
     for _, item, name, is_last in entries:
-        _merge_run(item, name, is_last, views, latest, history, auth.get((item["suite"], item.get("model") or "")))
+        model = item.get("model") or ""
+        _merge_run(item, name, is_last, views, latest, history, auth.get((item["suite"], model)))
+        for suite in item.get("shared_tasks", {}):
+            _merge_run(item, name, is_last, views, latest, history, auth.get((suite, model)), suite)
     return latest, history
+
+
+def distinct_results(latest):
+    keys = {}
+    for key, (item, job, _) in latest.items():
+        suite, model, task = key
+        identity = (job, model, task)
+        if identity not in keys or suite == item["suite"]:
+            keys[identity] = key
+    return {key: latest[key] for key in keys.values()}
+
+
+def suite_name(suite):
+    return suites.label(suite).get("suite_name") or suite
 
 
 def batch_run(entry):
@@ -742,6 +761,35 @@ def _build_pillar_matrix(all_views, runs, schedule, openrouter_models, records, 
     }
 
 
+def shared_board_views(views, records):
+    by_name = {view["name"]: view for view in views}
+    projected = {(view.get("suite"), view["name"]): view for view in views}
+    for record in records:
+        groups = {}
+        for item in record.get("items", []):
+            groups.setdefault((item.get("submission"), item.get("model")), []).append(item)
+        for items in groups.values():
+            shared = {sid for item in items for sid in item.get("shared_tasks", {})}
+            if not shared:
+                continue
+            current = {name: by_name[name] for item in items for name in current_runs(item) if name in by_name}
+            latest, _ = latest_results({"items": items}, current)
+            for sid in shared:
+                scoped = {task: (job, rows) for (suite, _, task), (_, job, rows) in latest.items() if suite == sid}
+                if not scoped:
+                    continue
+                own = [name for name, view in current.items() if view.get("suite") == sid]
+                for name in own:
+                    projected.pop((sid, name), None)
+                name = own[-1] if own else next(iter(scoped.values()))[0]
+                view = {**current[name], **suites.label(sid)}
+                view.pop("rows", None)
+                view["task_summaries"] = {task: rows if isinstance(rows, dict) else results.aggregate(rows)
+                                          for task, (_, rows) in scoped.items()}
+                projected[sid, name] = view
+    return list(projected.values())
+
+
 def board_job(view, tasks):
     """A finished job on a published board's tasks (None: all of them): the
     mean reward of its finished trials, an invalid trial counting 0, and the
@@ -1052,10 +1100,14 @@ class Workbench:
                     done += job["summary"]["trials"] - job["summary"]["counts"]["running"]
                 item["job"] = job
         latest, _ = latest_results(record, views)
-        value["summary"] = group_summary({key: group for key, (_, _, group) in latest.items()})
-        value["by_model"], value["common_tasks"] = model_comparison(latest)
+        distinct = distinct_results(latest)
+        value["summary"] = group_summary({key: group for key, (_, _, group) in distinct.items()})
+        value["by_model"], value["common_tasks"] = model_comparison(distinct)
         value["by_suite"] = []
         suite_names = {item["suite"]: item.get("suite_name") or item["suite"] for item in value["items"]}
+        for item in value["items"]:
+            for suite in item.get("shared_tasks", {}):
+                suite_names[suite] = suite_name(suite)
         for suite, name in sorted(suite_names.items()):
             scoped = {key: result for key, result in latest.items() if key[0] == suite}
             value["by_suite"].append({
@@ -1065,7 +1117,7 @@ class Workbench:
             })
         value["progress"] = {"done": done, "planned": planned} if planned else None
         value["models"] = sorted({i.get("model") for i in value["items"] if i.get("model")})
-        value["suites"] = sorted({i["suite"] for i in value["items"]})
+        value["suites"] = sorted(suite_names)
         run_starts = [views[n].get("started_at") or "" for item in record.get("items") or []
                       for n in item_runs(item) if n in views]
         value["last_run_at"] = max([*(i.get("started_at") or "" for i in value["items"]), *run_starts], default="") or None
@@ -1080,7 +1132,7 @@ class Workbench:
                 for name, view in base_views.items()
             }
             latest, _ = latest_results(record, repriced)
-            summary = group_summary({key: group for key, (_, _, group) in latest.items()})
+            summary = group_summary({key: group for key, (_, _, group) in distinct_results(latest).items()})
             out[sid] = _schedule_summary_entry(sid, summary)
         return out
 
@@ -1178,12 +1230,13 @@ class Workbench:
         openrouter_models = self._openrouter_models()
         names = set(self.library.job_names()).union(n for n, r in runs.items() if r.get("worker_summary"))
         all_views = [view for view in self.aggregate_views(names, runs) if not view["running"]]
+        records = self.profile_records()
+        all_views = shared_board_views(all_views, records)
         run_counts: Dict[str, int] = {}
         for view in all_views:
             sid = view.get("suite")
             if sid:
                 run_counts[sid] = run_counts.get(sid, 0) + 1
-        records = self.profile_records()
         by_id, by_job = _profile_lookup(records)
         base_views = _filter_authoritative_views(
             [view for view in all_views if view.get("suite") == suite_id],
@@ -1330,7 +1383,7 @@ class Workbench:
             return None
         items = [item for item in record["items"] if wanted & set(item_runs(item))]
         latest, _ = latest_results({**record, "items": items, "authoritative": {}}, views)
-        rows = [{**row, "job": name} for _, name, group in latest.values() for row in group]
+        rows = [{**row, "job": name} for _, name, group in distinct_results(latest).values() for row in group]
         value = {**views[names[-1]], "name": RUN_JOIN.join(names), "runs": names, "rows": rows,
                  "summary": data.summarize(rows), "running": any(view.get("running") for view in views.values())}
         value.pop("costs_by_schedule", None)
@@ -1545,13 +1598,17 @@ class Workbench:
 
         selected = {name: view["rows"] for name, view in views.items()
                     if name not in by_job and not view.get("profile")}
+        scored_suites = {}
         for record in records:
             latest, _ = latest_results(record, views)
-            for _, name, rows in latest.values():
-                if isinstance(rows, dict):
-                    continue
-                for row in rows:
-                    selected.setdefault(row.get("job") or name, []).append(row)
+            for (sid, _, _), (_, name, rows) in latest.items():
+                if isinstance(rows, list):
+                    for row in rows:
+                        scored_suites.setdefault(row.get("job") or name, set()).add(sid)
+            for _, name, rows in distinct_results(latest).values():
+                if isinstance(rows, list):
+                    for row in rows:
+                        selected.setdefault(row.get("job") or name, []).append(row)
 
         if not selected and unavailable_error is not None:
             raise unavailable_error
@@ -1587,6 +1644,15 @@ class Workbench:
                         trace_error = "轨迹明细不可用"
                 items.append((row["trial"], row, detail, trace_available, trace_error))
             if items:
+                linked = scored_suites.get(job_name)
+                if linked:
+                    for sid in linked:
+                        suites_seen[sid] = suite_name(sid)
+                    display = suite if suite in linked else view.get("suite")
+                    if display not in linked:
+                        display = min(linked)
+                    if display != view.get("suite"):
+                        view = {**view, "suite": display, "suite_name": suite_name(display)}
                 add_job_items(job_name, view, items, run)
 
         groups = []
@@ -1649,21 +1715,34 @@ class Workbench:
         value["costs_by_schedule"] = self._profile_costs_by_schedule(record, base_full, receipts, openrouter_models)
         latest, history = latest_results(record, full)
         labels = submission_labels(value)
-        tasks = [{**task_group(task, rows, item, job),
-                  "submission": item.get("submission"),
-                  "submission_label": labels.get(item.get("submission")),
-                  "authoritative": (item["suite"], item.get("model") or "") in auth,
-                  "history": history.get(key, [])}
-                 for key, (item, job, rows) in latest.items() for task in [key[2]]]
+        tasks = []
+        for key, (item, job, rows) in distinct_results(latest).items():
+            suite, model, task = key
+            group = task_group(task, rows, item, job)
+            if suite != item["suite"]:
+                group.update(suite=suite, suite_name=suite_name(suite))
+            shared = {sid: suite_name(sid) for sid in item.get("shared_tasks", {})
+                      if sid != suite and (sid, model, task) in latest and latest[sid, model, task][1] == job}
+            if shared:
+                group["shared_suites"] = shared
+            group.update(submission=item.get("submission"), submission_label=labels.get(item.get("submission")),
+                         authoritative=(suite, model or "") in auth, history=history.get(key, []))
+            tasks.append(group)
         for item in value["items"]:
             item["local_run"] = item.get("run") in local_names
             if (item["suite"], item.get("model") or "") in auth:
                 continue
             if item["status"] in ("pending", "running") and item.get("run") not in full:
-                tasks += [{"task": t, "job": None, "suite": item["suite"], "suite_name": item.get("suite_name"),
-                           "model": item.get("model"), "attempts": [], "first_status": None, "passed": 0,
-                           "valid": 0, "mean_reward": None, "authoritative": False, "history": []}
-                          for t in item.get("tasks") or [] if (item["suite"], item.get("model"), t) not in latest]
+                for task in item.get("tasks") or []:
+                    if (item["suite"], item.get("model"), task) in latest:
+                        continue
+                    shared = {sid: suite_name(sid) for sid, names in item.get("shared_tasks", {}).items()
+                              if task in names and (sid, item.get("model"), task) not in latest
+                              and (sid, item.get("model") or "") not in auth}
+                    tasks.append({"task": task, "job": None, "suite": item["suite"], "suite_name": item.get("suite_name"),
+                                  "model": item.get("model"), "attempts": [], "first_status": None, "passed": 0,
+                                  "valid": 0, "mean_reward": None, "authoritative": False, "history": [],
+                                  "shared_suites": shared})
         value["tasks"] = sorted(tasks, key=lambda t: (t["suite"], t["model"] or "", t["task"]))
         shared = {item.get("submission") for other in records if other["id"] != record["id"]
                   for item in other.get("items") or []}
@@ -1754,7 +1833,7 @@ class Workbench:
             views = self.aggregate_views(names, self.result_records())
             latest, _ = latest_results(record, {view["name"]: view for view in views})
             selected = {}
-            for (_, _, task), (item, _, rows) in latest.items():
+            for (_, _, task), (item, _, rows) in distinct_results(latest).items():
                 invalid = rows["counts"]["invalid"] if isinstance(rows, dict) else any(r["status"] == "invalid" for r in rows)
                 if invalid and item["status"] in ITEM_DONE:
                     selected.setdefault(item["index"], []).append(task)

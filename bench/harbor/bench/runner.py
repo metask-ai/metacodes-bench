@@ -31,7 +31,7 @@ from bench.harbor.bench.providers import KEY_ENV as PROVIDER_KEY_ENV, Providers,
 from bench.workbuddy import WORKBUDDY_PINNED_COMMIT, harbor_receipt, installed_commit
 
 # The launch API's original fixed dataset, still accepted as `dataset`.
-DATASET = suites.BY_ID[suites.DEFAULT_SUITE].dataset
+DATASET = "terminal-bench/terminal-bench-2-1"
 MAX_OUTPUT_TOKENS = 131072
 SAMPLE_TASKS = list(suites.BY_ID[suites.DEFAULT_SUITE].default_tasks)
 TASK = suites.TASK
@@ -765,7 +765,7 @@ class RunManager:
             raise ValueError("只接受 model、suite、tasks、attempts、concurrency、auto_concurrency、dataset、executor、"
                              "features、max_tokens")
         # `dataset` is the original API's only choice, kept for older clients.
-        if "dataset" in request and request["dataset"] != DATASET:
+        if "dataset" in request and request["dataset"] not in (DATASET, suites.BY_ID[suites.DEFAULT_SUITE].dataset):
             raise ValueError("dataset 只接受 " + DATASET + "；其他评测集请用 suite")
         suite_id = request.get("suite", suites.DEFAULT_SUITE)
         if "dataset" in request and suite_id != suites.DEFAULT_SUITE:

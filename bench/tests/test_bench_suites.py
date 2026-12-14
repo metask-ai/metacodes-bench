@@ -221,7 +221,7 @@ class CatalogTest(unittest.TestCase):
         tb21, tb20 = suites.get("terminal-bench-2.1"), suites.get("terminal-bench-2.0")
         self.assertEqual((len(tb21.tasks), len(tb20.tasks)), (89, 89))
         self.assertIn("install-windows-3.11", tb20.tasks)
-        self.assertEqual((tb21.dataset, tb20.dataset), ("terminal-bench/terminal-bench-2-1", "terminal-bench@2.0"))
+        self.assertEqual((tb21.dataset, tb20.dataset), ("terminal-bench/terminal-bench-2-1@6", "terminal-bench@2.0"))
         # Hub tasks are matched as org/name, legacy-registry ones by bare name.
         self.assertEqual(suites.task_filters(tb21, ["fix-git"]), ["terminal-bench/fix-git"])
         self.assertEqual(suites.task_filters(tb20, ["fix-git"]), ["fix-git"])
@@ -795,7 +795,7 @@ class SuiteLaunchTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("-d") + 1], "terminal-bench@2.0")
         self.assertEqual(self.filters(argv), ["fix-git", "install-windows-3.11"])
         _, argv = self.launch(dataset="terminal-bench/terminal-bench-2-1", tasks=["fix-git"])
-        self.assertEqual(argv[argv.index("-d") + 1], "terminal-bench/terminal-bench-2-1")
+        self.assertEqual(argv[argv.index("-d") + 1], "terminal-bench/terminal-bench-2-1@6")
         self.assertEqual(self.filters(argv), ["terminal-bench/fix-git"])
 
     def test_suite_requests_are_validated_before_spawn(self):

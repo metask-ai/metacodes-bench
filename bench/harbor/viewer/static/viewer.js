@@ -1072,9 +1072,15 @@ function createProfileJob(b) {
   const wanted = new Map();
   const add = (suite, task) => { if (!wanted.has(suite)) wanted.set(suite, []); if (!wanted.get(suite).includes(task)) wanted.get(suite).push(task); };
   if (b.tasks) {
-    for (const t of b.tasks.filter((x) => x.model === model)) add(t.suite, t.task);
+    for (const t of b.tasks.filter((x) => x.model === model)) {
+      add(t.suite, t.task);
+      for (const id of Object.keys(t.shared_suites || {})) add(id, t.task);
+    }
   } else {
-    for (const item of b.items.filter((i) => i.model === model)) for (const task of item.tasks || []) add(item.suite, task);
+    for (const item of b.items.filter((i) => i.model === model)) {
+      for (const task of item.tasks || []) add(item.suite, task);
+      for (const [id, tasks] of Object.entries(item.shared_tasks || {})) for (const task of tasks) add(id, task);
+    }
   }
   state.suitePick = new Map([...wanted.keys()].map((id) => [id, null]));
   state.taskWanted = wanted;
@@ -1915,19 +1921,22 @@ function profileSubnav(b, activeTab, groups) {
 }
 
 function profileScopeContext(b) {
-  const suitesPresent = [...new Map((b.tasks || []).map((t) => [t.suite, t.suite_name || t.suite]))];
+  const suitesPresent = [...new Map((b.tasks || []).flatMap((t) =>
+    [[t.suite, t.suite_name || t.suite], ...Object.entries(t.shared_suites || {})]))];
   const modelsPresent = [...new Set((b.tasks || []).map((t) => t.model).filter(Boolean))];
   const authCount = Object.values(b.authoritative || {}).reduce((n, models) => n + Object.keys(models).length, 0);
   const groups = groupedItems(b);
   const suiteCounts = new Map();
-  for (const t of b.tasks || []) suiteCounts.set(t.suite, (suiteCounts.get(t.suite) || 0) + 1);
+  for (const t of b.tasks || []) {
+    for (const sid of [t.suite, ...Object.keys(t.shared_suites || {})]) suiteCounts.set(sid, (suiteCounts.get(sid) || 0) + 1);
+  }
 
   const resolve = (redraw) => {
     if (state.profileSuite && !suitesPresent.some(([sid]) => sid === state.profileSuite)) state.profileSuite = 'all';
     if (state.profileModel && !modelsPresent.includes(state.profileModel)) state.profileModel = 'all';
 
     const scopedTasks = (b.tasks || [])
-      .filter((t) => (state.profileSuite || 'all') === 'all' || t.suite === state.profileSuite)
+      .filter((t) => (state.profileSuite || 'all') === 'all' || t.suite === state.profileSuite || t.shared_suites?.[state.profileSuite])
       .filter((t) => (state.profileModel || 'all') === 'all' || t.model === state.profileModel);
     const scopedCounts = Object.fromEntries(ORDER.map((k) => [k, 0]));
     for (const t of scopedTasks) if (t.first_status && t.first_status in scopedCounts) scopedCounts[t.first_status] += 1;
@@ -2507,6 +2516,8 @@ async function renderProfileJobs(id) {
         h('span', { class: 'sub', text: [item.category_name, `${(item.tasks || []).length} 道题`,
           item.concurrency ? concurrencyText(item.concurrency, item.auto_concurrency && ['pending', 'running'].includes(item.status)) : null,
           item.resume_tasks_count && ['pending', 'running'].includes(item.status) ? `继续剩余 ${item.resume_tasks_count} 道题` : null,
+          ...Object.entries(item.shared_tasks || {}).map(([sid, tasks]) =>
+            `其中 ${tasks.length} 题与 ${b.by_suite?.find((s) => s.suite === sid)?.suite_name || sid} 共用结果`),
           item.auto_rerun ? `自动重跑无效的题 第 ${item.auto_rerun} 轮` : null,
           skippedFeatures(b, item).length ? `本次未开启 ${skippedFeatures(b, item).join(', ')}` : null].filter(Boolean).join(' · ') })),
       h('td', { text: item.model || '—' }),
@@ -2664,7 +2675,7 @@ async function renderProfileJobs(id) {
           drawWorkspace();
         } },
           h('td', {}, h('span', { class: 'task-name-cell' }, h('i', { class: 'dot round s-' + (t.first_status || 'running') }), h('span', { class: 'mono', text: t.task }))),
-          showSuiteCol ? h('td', { text: t.suite_name || t.suite }) : null,
+          showSuiteCol ? h('td', { text: [t.suite_name || t.suite, ...Object.values(t.shared_suites || {})].join('、') }) : null,
           showModelCol ? h('td', { text: t.model || '—' }) : null,
           h('td', {}, attemptStrip(t, href)),
           h('td', { class: 'num', text: t.attempts.length ? `${t.passed} / ${t.valid}` : '—' }),
@@ -2722,7 +2733,7 @@ async function renderProfileJobs(id) {
             h('a', { class: 'button accent sm', href, text: '打开完整任务页（轨迹 / 测试 / 上下文）↗' }),
             h('a', {
               class: 'button sm',
-              href: taskTraceHref(sel.task, { job: sel.job, suite: sel.suite, mode: sel.attempts.length > 1 ? 'intra' : null }),
+              href: taskTraceHref(sel.task, { job: sel.job, suite: sel.shared_suites?.[state.profileSuite] ? state.profileSuite : sel.suite, mode: sel.attempts.length > 1 ? 'intra' : null }),
               text: sel.attempts.length > 1 ? '多维轨迹对比' : '跨 Harness 轨迹对比',
             })) : null));
     }
@@ -3389,7 +3400,17 @@ function runForm(c, refreshForm, dialog, close) {
   }
   function syncSubmit() {
     const picked = [...state.suitePick.entries()];
-    const total = picked.reduce((acc, [, e]) => acc + (e ? e.selected.size : 0), 0);
+    const unique = new Set();
+    let selected = 0;
+    for (const [id, entry] of picked) {
+      const namespace = byId.get(id)?.task_namespace || id;
+      for (const task of entry?.selected || []) {
+        unique.add(namespace + '/' + task);
+        selected++;
+      }
+    }
+    const total = unique.size;
+    const shared = selected - total;
     const suiteIssues = picked.length ? [] : ['请选择评测集'];
     for (const [id, e] of picked) {
       const s = byId.get(id);
@@ -3416,7 +3437,7 @@ function runForm(c, refreshForm, dialog, close) {
     markStep(harnessStep, fixed ? draft.label || '—' : `已选 ${harnessCount} 个`, harnessIssues);
     markStep(modelStep, modelNames.length > 2 ? `${modelNames.slice(0, 2).join('、')} 等 ${modelNames.length} 个` : modelNames.join('、'),
       modelNames.length ? [] : ['请至少选择一个模型']);
-    markStep(suiteStep, `${picked.length} 个评测集 · ${total} 道题`, suiteIssues);
+    markStep(suiteStep, `${picked.length} 个评测集 · ${total} 道题` + (shared ? ` · 已合并 ${shared} 道相同版本的题` : ''), suiteIssues);
     markStep(attemptStep, `${attempts.value || '?'} 次`, []);
     const startIssues = [];
     let scheduledIso = null;
@@ -3432,6 +3453,7 @@ function runForm(c, refreshForm, dialog, close) {
     blocked.textContent = reasons.join('；');
     const trials = total * (Number(attempts.value) || 0) * harnessCount * chosenModels.size;
     facts.replaceChildren(...[[harnessCount, ' harness'], [chosenModels.size, ' 个模型'], [picked.length, ' 个评测集'],
+      ...(shared ? [['已合并 ', shared, ' 题']] : []),
       [total, ' 题 × ' + (attempts.value || '?') + ' 次'], ['共 ', trials, ' 次 trial'],
       ...(scheduledIso ? [['预约 ', when(scheduledIso)]] : [])]
       .map((parts) => h('span', {}, ...parts.map((x) => typeof x === 'number' ? h('b', { class: 'num', text: String(x) }) : x))));
