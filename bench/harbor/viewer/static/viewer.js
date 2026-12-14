@@ -2110,6 +2110,7 @@ function normalizedToolStats(summary) {
         errors: st.errors || 0,
         usage_errors: st.usage_errors || 0,
         command_exit_errors: st.command_exit_errors || 0,
+        commands: st.commands ? normalizedToolStats({ tool_stats_by_name: st.commands }).rows : [],
       }))
       .sort((a, c) => c.calls - a.calls || c.errors - a.errors || a.name.localeCompare(c.name));
     return { rows, complete: true };
@@ -2193,6 +2194,47 @@ function cacheAndTokenPanel(summary, scopeLabel, b) {
   return card;
 }
 
+const TOOL_COMMAND_LIMIT = 8;
+
+function toolCommandRows(item) {
+  const cmds = item.commands || [];
+  if (cmds.length <= TOOL_COMMAND_LIMIT) return cmds;
+  const rest = cmds.slice(TOOL_COMMAND_LIMIT - 1);
+  const sum = (key) => rest.reduce((acc, c) => acc + (c[key] || 0), 0);
+  return [...cmds.slice(0, TOOL_COMMAND_LIMIT - 1), {
+    name: `其他 ${rest.length} 种`,
+    calls: sum('calls'),
+    errors: sum('errors'),
+    usage_errors: sum('usage_errors'),
+    command_exit_errors: sum('command_exit_errors'),
+  }];
+}
+
+function toolUsageRow(item, label, shareBase, maxCalls, rowClass) {
+  const okCount = Math.max(0, item.calls - item.errors);
+  const okRate = okCount / Math.max(1, item.calls);
+  const barScale = (100 * item.calls) / maxCalls;
+  const okW = barScale * (okCount / item.calls);
+  const usageW = barScale * ((item.usage_errors || 0) / item.calls);
+  const cmdW = Math.max(0, barScale - okW - usageW);
+  const share = pct(item.calls / Math.max(1, shareBase), 1);
+  const errDetail = item.errors > 0
+    ? `${int(item.errors)} 错` + ((item.usage_errors || item.command_exit_errors)
+        ? `（误用 ${int(item.usage_errors || 0)} · 退出 ${int(item.command_exit_errors || 0)}）`
+        : '')
+    : '0';
+  return h('tr', { class: rowClass || null },
+    h('td', { class: 'mono', text: label }),
+    h('td', { class: 'tool-bar-cell' },
+      h('div', { class: 'tool-dist-bar', title: `${item.name}：调用 ${int(item.calls)}（${share}），成功 ${int(okCount)}，报错 ${int(item.errors)}` },
+        okW > 0 ? h('span', { class: 't-ok', width: okW + '%' }) : null,
+        usageW > 0 ? h('span', { class: 'u-err', width: usageW + '%' }) : null,
+        cmdW > 0 ? h('span', { class: 'c-err', width: cmdW + '%' }) : null)),
+    h('td', { class: 'num mono' }, int(item.calls), h('span', { class: 'muted', text: ` (${share})` })),
+    h('td', { class: 'num mono ' + (okRate < 0.7 ? 'neg' : okRate < 0.9 ? 'warn' : 'pos'), text: pct(okRate, 1) }),
+    h('td', { class: 'num mono ' + (item.usage_errors > 0 ? 'neg' : item.errors > 0 ? 'warn' : 'muted'), text: errDetail }));
+}
+
 function toolUsagePanel(summary, scopeLabel, redraw) {
   const s = summary || {};
   const { rows, complete } = normalizedToolStats(s);
@@ -2225,7 +2267,7 @@ function toolUsagePanel(summary, scopeLabel, redraw) {
     ? h('div', { class: 'agg-subblock' },
         h('div', { class: 'agg-subhead' },
           h('strong', { text: complete ? `各工具调用分布（共 ${rows.length} 种）` : `报错工具分布（${rows.length} 种）` }),
-          h('span', { class: 'muted', text: complete ? '按调用次数降序 · 蓝为成功，红为误用，黄为命令退出' : '仅含报错工具明细' })),
+          h('span', { class: 'muted', text: complete ? '按调用次数降序 · Shell 工具按命令展开，占比为该工具内 · 蓝为成功，红为误用，黄为命令退出' : '仅含报错工具明细' })),
         h('div', { class: 'table-scroll' }, h('table', { class: 'tool-usage-table' },
           h('thead', {}, h('tr', {},
             h('th', { text: '工具' }),
@@ -2233,29 +2275,10 @@ function toolUsagePanel(summary, scopeLabel, redraw) {
             h('th', { class: 'num', text: '调用次数' }),
             h('th', { class: 'num', text: '成功率' }),
             h('th', { class: 'num', text: '报错明细' }))),
-          h('tbody', {}, visibleRows.map((item) => {
-            const okCount = Math.max(0, item.calls - item.errors);
-            const okRate = okCount / Math.max(1, item.calls);
-            const barScale = (100 * item.calls) / maxCalls;
-            const okW = barScale * (okCount / item.calls);
-            const usageW = barScale * ((item.usage_errors || 0) / item.calls);
-            const cmdW = Math.max(0, barScale - okW - usageW);
-            const errDetail = item.errors > 0
-              ? `${int(item.errors)} 错` + ((item.usage_errors || item.command_exit_errors)
-                  ? `（误用 ${int(item.usage_errors || 0)} · 退出 ${int(item.command_exit_errors || 0)}）`
-                  : '')
-              : '0';
-            return h('tr', {},
-              h('td', { class: 'mono', text: item.name }),
-              h('td', { class: 'tool-bar-cell' },
-                h('div', { class: 'tool-dist-bar', title: `${item.name}：调用 ${int(item.calls)}（${pct(item.calls / totalForShare, 1)}），成功 ${int(okCount)}，报错 ${int(item.errors)}` },
-                  okW > 0 ? h('span', { class: 't-ok', width: okW + '%' }) : null,
-                  usageW > 0 ? h('span', { class: 'u-err', width: usageW + '%' }) : null,
-                  cmdW > 0 ? h('span', { class: 'c-err', width: cmdW + '%' }) : null)),
-              h('td', { class: 'num mono' }, int(item.calls), h('span', { class: 'muted', text: ` (${pct(item.calls / totalForShare, 1)})` })),
-              h('td', { class: 'num mono ' + (okRate < 0.7 ? 'neg' : okRate < 0.9 ? 'warn' : 'pos'), text: pct(okRate, 1) }),
-              h('td', { class: 'num mono ' + (item.usage_errors > 0 ? 'neg' : item.errors > 0 ? 'warn' : 'muted'), text: errDetail }));
-          })))),
+          h('tbody', {}, visibleRows.flatMap((item) => [
+            toolUsageRow(item, item.name, totalForShare, maxCalls, ''),
+            ...toolCommandRows(item).map((cmd) => toolUsageRow(cmd, `└ ${cmd.name}`, item.calls, maxCalls, 'tool-command-row')),
+          ])))),
         rows.length > LIMIT ? h('div', { class: 'agg-table-more' },
           h('button', { type: 'button', class: 'button sm', onclick: () => { state.profileToolsExpanded = !state.profileToolsExpanded; redraw(); } },
             state.profileToolsExpanded ? '收起到前 10 个工具' : `展开全部 ${rows.length} 个工具`)) : null)

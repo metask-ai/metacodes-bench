@@ -1917,7 +1917,17 @@ const walk = (n, acc = []) => { acc.push(n); for (const c of n.children || []) w
 const walk = (n, acc = []) => { acc.push(n); for (const c of n.children || []) walk(c, acc); return acc; };
 const manyTools = {
   Read: { calls: 120, errors: 0, usage_errors: 0, command_exit_errors: 0 },
-  Bash: { calls: 80, errors: 12, usage_errors: 2, command_exit_errors: 10 },
+  Bash: { calls: 80, errors: 12, usage_errors: 2, command_exit_errors: 10, commands: {
+    grep: { calls: 30, errors: 0, usage_errors: 0, command_exit_errors: 0 },
+    python3: { calls: 20, errors: 8, usage_errors: 0, command_exit_errors: 8 },
+    sed: { calls: 10, errors: 0, usage_errors: 0, command_exit_errors: 0 },
+    git: { calls: 8, errors: 2, usage_errors: 2, command_exit_errors: 0 },
+    ls: { calls: 5, errors: 0, usage_errors: 0, command_exit_errors: 0 },
+    cat: { calls: 3, errors: 0, usage_errors: 0, command_exit_errors: 0 },
+    find: { calls: 2, errors: 1, usage_errors: 0, command_exit_errors: 1 },
+    head: { calls: 1, errors: 0, usage_errors: 0, command_exit_errors: 0 },
+    wc: { calls: 1, errors: 1, usage_errors: 0, command_exit_errors: 1 },
+  } },
   Edit: { calls: 45, errors: 5, usage_errors: 5, command_exit_errors: 0 },
   Grep: { calls: 30, errors: 0, usage_errors: 0, command_exit_errors: 0 },
   Glob: { calls: 24, errors: 0, usage_errors: 0, command_exit_errors: 0 },
@@ -1968,10 +1978,12 @@ ctx.api = async () => profile;
 
   const aggRoot = await vm.runInContext('renderProfile', ctx)('prof-agg');
   const aggText = aggRoot.textContent;
-  const toolRowsCollapsed = walk(walk(aggRoot).find((n) => n.className === 'tool-usage-table')).filter((n) => n.tagName === 'tr').slice(1).map((tr) => tr.children[0].textContent);
+  const toolTrs = () => walk(walk(aggRoot).find((n) => n.className === 'tool-usage-table')).filter((n) => n.tagName === 'tr').slice(1);
+  const toolRowsCollapsed = toolTrs().filter((tr) => tr.className !== 'tool-command-row').map((tr) => tr.children[0].textContent);
+  const commandRows = toolTrs().filter((tr) => tr.className === 'tool-command-row').map((tr) => [tr.children[0].textContent, tr.children[2].textContent, tr.children[4].textContent]);
   const moreBtn = walk(aggRoot).find((n) => n.tagName === 'button' && n.textContent.includes('展开全部 11 个工具'));
   moreBtn.dispatch('click');
-  const toolRowsExpanded = walk(walk(aggRoot).find((n) => n.className === 'tool-usage-table')).filter((n) => n.tagName === 'tr').slice(1).map((tr) => tr.children[0].textContent);
+  const toolRowsExpanded = toolTrs().filter((tr) => tr.className !== 'tool-command-row').map((tr) => tr.children[0].textContent);
 
   const hasJobsStripOnAgg = walk(aggRoot).some((n) => n.className === 'jobs-strip');
   const hasDrawerOnAgg = walk(aggRoot).some((n) => n.className === 'task-drawer');
@@ -1982,7 +1994,7 @@ ctx.api = async () => profile;
   const hasAggGridOnJobs = walk(jobsRoot).some((n) => n.className === 'profile-agg-grid');
 
   console.log(JSON.stringify({
-    rProfile, rJobs, aggText, toolRowsCollapsed, toolRowsExpanded,
+    rProfile, rJobs, aggText, toolRowsCollapsed, toolRowsExpanded, commandRows,
     hasJobsStripOnAgg, hasDrawerOnAgg, hasJobsStripOnJobs, hasDrawerOnJobs, hasAggGridOnJobs,
   }));
 })();
@@ -1997,6 +2009,10 @@ ctx.api = async () => profile;
         self.assertEqual(len(result["toolRowsCollapsed"]), 10)
         self.assertEqual(result["toolRowsCollapsed"][0], "Read")
         self.assertEqual(result["toolRowsCollapsed"][1], "Bash")
+        self.assertEqual(len(result["commandRows"]), 8)
+        self.assertEqual(result["commandRows"][0], ["└ grep", "30 (37.5%)", "0"])
+        self.assertEqual(result["commandRows"][1], ["└ python3", "20 (25.0%)", "8 错（误用 0 · 退出 8）"])
+        self.assertEqual(result["commandRows"][-1], ["└ 其他 2 种", "2 (2.5%)", "1 错（误用 0 · 退出 1）"])
         self.assertNotIn("ExtraTool", result["toolRowsCollapsed"])
         self.assertEqual(len(result["toolRowsExpanded"]), 11)
         self.assertEqual(result["toolRowsExpanded"][-1], "ExtraTool")

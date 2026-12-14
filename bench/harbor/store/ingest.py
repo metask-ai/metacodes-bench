@@ -29,7 +29,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequ
 from bench.harbor import profiling
 from bench.harbor.store import schema
 from bench.harbor.store.backend import Store, StoreError, Tx, blob_bytes, clean_text, json_text, now
-from bench.harbor.bench import data
+from bench.harbor.bench import data, trace_analysis
 
 MAX_FILE_BYTES = 256 * 1024 * 1024
 # What an oversize file keeps: its last bytes. data.py reads a file over
@@ -45,7 +45,7 @@ INGEST_VERSION = "3"
 
 def _projection() -> str:
     digest = hashlib.sha256(INGEST_VERSION.encode())
-    for module in (data, profiling):
+    for module in (data, profiling, trace_analysis):
         digest.update(Path(module.__file__).read_bytes())
     return digest.hexdigest()[:16]
 
