@@ -35,6 +35,12 @@ ARG_EXTRACT_RE = re.compile(
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 WRAPPER_CMDS = frozenset({"env", "sudo", "time", "nice", "nohup", "stdbuf", "command"})
 SETUP_CMDS = frozenset({"cd", "export", "set", "unset", "source", ".", "true", ":"})
+SHELL_FILLER_CMDS = frozenset({"echo", "printf", "sleep", "read"})
+SHELL_PREFIX_KEYWORDS = frozenset({"if", "elif", "then", "else", "while", "until", "do", "!"})
+SHELL_HEADER_KEYWORDS = frozenset({"for", "case", "select", "function", "done", "fi", "esac"})
+SHELL_GROUP_RE = re.compile(r"^\s*[({]+\s*")
+PROGRAM_NAME_RE = re.compile(r"(?![0-9.+-]*$)[a-z0-9_][a-z0-9_.+-]*")
+TIMEOUT_VALUE_FLAGS = frozenset({"-s", "-k", "--signal", "--kill-after"})
 READ_TOOLS = frozenset({
     "read",
     "read_file",
@@ -643,7 +649,7 @@ def _tokenize_command(segment: str) -> List[str]:
         if base == "timeout":
             pos += 1
             while pos < len(tokens) and tokens[pos].startswith("-"):
-                pos += 1
+                pos += 2 if tokens[pos] in TIMEOUT_VALUE_FLAGS else 1
             if pos < len(tokens):
                 pos += 1
             continue
@@ -953,18 +959,25 @@ def _analyze_tool_call_tuple(name: str, arguments: Any) -> Tuple[str, str, str, 
 
 
 def _shell_program(raw_cmd: str, depth: int = 0) -> str:
-    programs: List[Tuple[str, List[str]]] = []
+    programs: List[str] = []
     for segment in _split_shell_segments(raw_cmd.strip()):
         stages = _split_pipeline(segment)
-        tokens = _tokenize_command(_extract_redirects(stages[0])[0]) if stages else []
-        if tokens:
-            programs.append((tokens[0].rsplit("/", 1)[-1].lower(), tokens[1:]))
-    for program, args in programs:
-        if program in SETUP_CMDS:
+        cleaned = _extract_redirects(stages[0])[0] if stages else ""
+        tokens = _tokenize_command(SHELL_GROUP_RE.sub("", cleaned))
+        while tokens and tokens[0] in SHELL_PREFIX_KEYWORDS:
+            tokens = _tokenize_command(" ".join(shlex.quote(t) for t in tokens[1:]))
+        if not tokens or tokens[0] in SHELL_HEADER_KEYWORDS:
             continue
-        inline = _shell_inline_script(args) if program in {"bash", "sh", "zsh"} and depth < 2 else ""
-        return (_shell_program(inline, depth + 1) if inline else "") or program
-    return programs[0][0] if programs else ""
+        program = tokens[0].rsplit("/", 1)[-1].lower()
+        if not PROGRAM_NAME_RE.fullmatch(program):
+            continue
+        inline = _shell_inline_script(tokens[1:]) if program in {"bash", "sh", "zsh"} and depth < 2 else ""
+        programs.append((_shell_program(inline, depth + 1) if inline else "") or program)
+    for skipped in (SETUP_CMDS | SHELL_FILLER_CMDS, SETUP_CMDS, frozenset()):
+        main = next((p for p in programs if p not in skipped), "")
+        if main:
+            return main
+    return ""
 
 
 def shell_program(name: str, arguments: Any) -> Optional[str]:
