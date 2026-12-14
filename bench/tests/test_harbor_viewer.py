@@ -1981,9 +1981,19 @@ ctx.api = async () => profile;
   const hasDrawerOnJobs = walk(jobsRoot).some((n) => n.className === 'task-drawer');
   const hasAggGridOnJobs = walk(jobsRoot).some((n) => n.className === 'profile-agg-grid');
 
+  const compactSamples = {
+    b: vm.runInContext('compact(3055950000)', ctx),
+    oneB: vm.runInContext('compact(1e9)', ctx),
+    t: vm.runInContext('compact(1.5e12)', ctx),
+    m: vm.runInContext('compact(142500000)', ctx),
+    k: vm.runInContext('compact(12000)', ctx),
+    negB: vm.runInContext('compact(-3055950000)', ctx),
+  };
+
   console.log(JSON.stringify({
     rProfile, rJobs, aggText, toolRowsCollapsed, toolRowsExpanded,
     hasJobsStripOnAgg, hasDrawerOnAgg, hasJobsStripOnJobs, hasDrawerOnJobs, hasAggGridOnJobs,
+    compactSamples,
   }));
 })();
 """)
@@ -1995,6 +2005,14 @@ ctx.api = async () => profile;
         self.assertIn("每次通过成本", result["aggText"])
         self.assertNotIn("未通过成本占比", result["aggText"])
         self.assertNotIn("未通过浪费", result["aggText"])
+        self.assertEqual(result["compactSamples"], {
+            "b": "3.06B",
+            "oneB": "1.00B",
+            "t": "1.50T",
+            "m": "142.50M",
+            "k": "12.0k",
+            "negB": "-3.06B",
+        })
         self.assertIn("工具使用情况", result["aggText"])
         self.assertIn("初始上下文窗口组成", result["aggText"])
         self.assertEqual(len(result["toolRowsCollapsed"]), 10)
