@@ -983,23 +983,26 @@ async function render() {
     // Keep open <details> and scroll position across a live refresh.
     const open = new Set([...document.querySelectorAll('#app details[open]')].map((d) => d.dataset.key));
     const tcScrolls = new Map([...document.querySelectorAll('#app .tc-steps[data-col-key]')].map((el) => [el.dataset.colKey, el.scrollTop]));
-    const oldChart = $('.trace-chart');
-    const newChart = node.querySelector('.trace-chart');
-    const sameTrace = oldChart && newChart && oldChart.dataset.scope === newChart.dataset.scope;
-    const scrollLeft = sameTrace ? oldChart.parentElement.scrollLeft : 0;
-    const focused = document.activeElement;
-    const focusKey = sameTrace && oldChart.contains(focused) ? focused.dataset.key : null;
-    const focusScroller = sameTrace && oldChart.parentElement === focused;
+    const reader = $('.trace-reader');
+    const nextReader = node.querySelector('.trace-reader');
+    const sameTrace = reader && reader.dataset.scope === nextReader?.dataset.scope;
+    const scrolls = sameTrace ? ['.trace-scroll', '.trace-list', '.trace-detail'].map((selector) => {
+      const el = reader.querySelector(selector);
+      return [selector, el?.scrollLeft, el?.scrollTop];
+    }) : [];
+    const focused = sameTrace && reader.contains(document.activeElement) ? document.activeElement : null;
     $('#app').replaceChildren(node);
     for (const el of document.querySelectorAll('#app .tc-steps[data-col-key]')) {
       if (tcScrolls.has(el.dataset.colKey)) el.scrollTop = tcScrolls.get(el.dataset.colKey);
     }
-    if (sameTrace) {
-      newChart.parentElement.scrollLeft = scrollLeft;
-      const target = focusScroller ? newChart.parentElement : focusKey && newChart.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
-      if (target) target.focus({ preventScroll: true });
-    }
     for (const d of document.querySelectorAll('#app details')) if (open.has(d.dataset.key)) d.open = true;
+    for (const [selector, left, top] of scrolls) nextReader.querySelector(selector)?.scrollTo(left, top);
+    if (focused) {
+      const key = focused.dataset.key;
+      const target = key ? nextReader.querySelector(`[data-key="${CSS.escape(key)}"]`) : nextReader.querySelector(focused.tagName);
+      target?.focus({ preventScroll: true });
+      if (target?.type === 'search') target.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+    }
     consumePendingScroll(node, hash);
     setConnection(true);
     $('#updated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
@@ -4387,74 +4390,135 @@ function timePanel(t) {
     panel('工具耗时', `${timing.reduce((a, x) => a + x.calls, 0)} 次`, tools));
 }
 
-function tracePanel(steps, trial) {
-  if (!steps.length) return panel('轨迹', null, h('div', { class: 'empty', text: '还没有轨迹' }));
-  const scope = JSON.stringify([location.hash, trial]);
-  const previous = $('.trace-chart');
-  const activeKey = previous?.dataset.scope === scope ? previous.querySelector('[aria-pressed=true]')?.dataset.key : null;
-  const chart = h('div', { class: 'trace-chart', 'data-scope': scope });
-  const detail = h('div', { class: 'trace-detail' });
+function tracePanel(t, jobName, suite) {
+  const { row: r, steps } = t;
+  const scope = JSON.stringify([location.hash, jobName, r.trial]);
+  const previous = $('.trace-reader');
+  const prior = previous?.dataset.scope === scope ? previous : null;
+  const activeKey = prior?.querySelector('.trace-row[aria-pressed=true]')?.dataset.key;
+  const chart = h('div', { class: 'trace-chart' });
+  const list = h('div', { class: 'trace-list' });
+  const detail = h('div', { class: 'trace-detail', 'data-key': 'detail', tabindex: '0', 'aria-label': '步骤详情' });
+  const count = h('span', { class: 'muted' });
+  const search = h('input', {
+    type: 'search', placeholder: '搜索消息、命令或结果…', 'aria-label': '搜索本次轨迹',
+    value: prior?.querySelector('input')?.value || '', oninput: filter,
+  });
+  const kind = h('select', { 'aria-label': '筛选轨迹', onchange: filter },
+    [['all', '全部记录'], ['tools', '工具调用'], ['errors', '仅报错'], ['repeat', '仅重复']].map(([value, text]) =>
+      h('option', { value, text })));
+  kind.value = prior?.querySelector('select')?.value || 'all';
+  const empty = h('div', { class: 'empty', text: '没有匹配的记录' });
+  const entries = [];
   let selected;
   let column = 1;
-  function span(label, kind, row, start, width, title, content) {
-    const button = h('button', { type: 'button', class: 'trace-span ' + kind, text: label, title, 'data-key': row + '-' + start,
-      'aria-pressed': 'false', onclick: () => {
-        if (selected) selected.setAttribute('aria-pressed', 'false');
-        selected = button;
-        selected.setAttribute('aria-pressed', 'true');
-        detail.replaceChildren(h('strong', { text: title }), ...content());
-      } });
+
+  function select(entry) {
+    const options = { block: 'nearest', inline: 'nearest', container: 'nearest' };
+    entry?.row.scrollIntoView?.(options);
+    (entry?.tool || entry?.step)?.scrollIntoView?.(options);
+    if (entry === selected) return;
+    for (const item of [selected, entry]) {
+      if (!item) continue;
+      for (const el of [item.row, item.step, item.tool]) el?.setAttribute('aria-pressed', String(item === entry));
+    }
+    selected = entry;
+    detail.replaceChildren(...(entry ? entry.content() : []));
+    detail.scrollTop = 0;
+  }
+
+  function filter() {
+    const query = search.value.trim().toLowerCase();
+    const visible = entries.filter((item) => {
+      const matches = (kind.value === 'all' || item[kind.value]) && (!query || item.text.includes(query));
+      item.row.hidden = !matches;
+      item.step.disabled = true;
+      if (item.tool) item.tool.disabled = !matches;
+      return matches;
+    });
+    for (const item of visible) item.step.disabled = false;
+    empty.hidden = visible.length > 0;
+    count.textContent = visible.length === entries.length ? entries.length + ' 条记录' : visible.length + ' / ' + entries.length + ' 条记录';
+    select(visible.find((item) => item.key === (selected?.key || activeKey)) || visible[0]);
+  }
+
+  function span(title, cls, row, start, width, onclick) {
+    const button = h('button', { type: 'button', class: 'trace-span ' + cls, title, 'aria-label': title,
+      'data-key': row + '-' + start, 'aria-pressed': 'false', onclick });
     button.style.gridRow = row;
     button.style.gridColumn = start + ' / span ' + width;
     chart.append(button);
-    if (!selected || button.dataset.key === activeKey) button.click();
+    return button;
   }
-  function resultNodes(observations) {
-    return observations.flatMap(o => [h('b', { text: o.is_error ? '结果（错误）' : '结果' }), h('pre', { text: o.content })]);
-  }
+
   for (const s of steps) {
-    const width = Math.max(1, s.tool_calls.length);
+    const calls = s.tool_calls;
     const label = s.source === 'user' ? '任务' : s.source === 'agent' ? 'Agent' : s.source;
     const title = '#' + s.id + ' · ' + label;
-    const ids = new Set(s.tool_calls.map(call => call.id));
-    const unmatched = s.observations.filter(o => !ids.has(o.call));
-    span(title, 'step-span', 1, column, width, title, () => [
-      h('div', { class: 'msg-text', text: s.message }),
-      ...(s.reasoning ? [h('details', { class: 'reason' }, h('summary', { text: '思考过程' }), h('pre', { text: s.reasoning }))] : []),
-      ...resultNodes(unmatched)]);
-    s.tool_calls.forEach((call, i) => {
-      const results = s.observations.filter(o => o.call === call.id);
-      const error = Boolean(call.is_error || results.some(o => o.is_error));
-      const duration = call.elapsed_ms == null ? '' : ' · ' + msf(call.elapsed_ms);
-      const flags = [
-        error ? (call.error_kind === 'usage' ? '工具误用' : '错误') : null,
-        call.redundant ? '重复' : null,
-        error && call.recovered ? '已恢复' : null,
-        call.recovers_error ? '恢复' : null,
-      ].filter(Boolean);
-      const name = call.name + duration + (flags.length ? ' · ' + flags.join('/') : '');
-      const cls = [
-        error ? 'error-span' : 'tool-span',
-        call.redundant ? 'redundant-span' : null,
-        error && call.recovered ? 'recovered-span' : null,
-        call.recovers_error ? 'recovery-span' : null,
-      ].filter(Boolean).join(' ');
-      const detailBadges = [
-        call.redundant ? h('span', { class: 'tag warn', text: '重复调用（同工具同参）' }) : null,
-        error ? h('span', { class: 'tag ' + (call.error_kind === 'usage' ? 'neg' : 'warn'),
-          text: call.error_kind === 'usage' ? '工具级错误（参数/Schema/误用）' : '调试非零退出（Shell）' }) : null,
-        error && call.recovered ? h('span', { class: 'tag pos', text: '1–3 步内已恢复' }) : null,
-        call.recovers_error ? h('span', { class: 'tag pos', text: '恢复前置工具错误' }) : null,
-      ].filter(Boolean);
-      span(name, cls, 2, column + i, 1, title + ' / ' + name, () => [
-        ...(detailBadges.length ? [h('div', { class: 'trace-badges' }, ...detailBadges)] : []),
-        h('b', { text: '参数' }), h('pre', { text: call.arguments }), ...resultNodes(results)]);
+    const ids = new Set(calls.map((call) => call.id));
+    const unmatched = s.observations.filter((o) => !ids.has(o.call));
+    const width = Math.max(1, calls.length);
+    const step = span(title, 'step-span', 1, column, width, () => {
+      const first = entries.find((item) => item.step === step && !item.row.hidden);
+      first?.row.click();
     });
+    const records = calls.map((call, i) => ({ call, i, results: s.observations.filter((o) => o.call === call.id) }));
+    if (!calls.length || s.message || s.reasoning || unmatched.length) records.unshift({ results: unmatched });
+    for (const { call, i, results } of records) {
+      const error = call?.is_error || results.some((o) => o.is_error);
+      const duration = call?.elapsed_ms == null ? '' : msf(call.elapsed_ms);
+      const flags = [
+        error ? (call?.error_kind === 'usage' ? '工具误用' : call?.error_kind === 'command_exit' ? '非零退出' : '错误') : null,
+        call?.redundant ? '重复' : null,
+        error && call?.recovered ? '已恢复' : null,
+        call?.recovers_error ? '恢复前置错误' : null,
+      ].filter(Boolean);
+      const name = call?.name || label;
+      const preview = call ? call.action?.target || call.action?.summary || call.arguments : s.message || results[0]?.content || (s.reasoning ? '思考过程' : '');
+      const heading = ['#' + s.id, name, duration, ...flags].filter(Boolean).join(' · ');
+      const key = JSON.stringify([s.id, call?.id, i]);
+      const row = h('button', {
+        type: 'button', class: 'trace-row', 'aria-pressed': 'false', 'data-key': key,
+        onclick: () => select(entry),
+      }, h('span', { class: 'mono muted', text: '#' + s.id }), h('b', { text: name }),
+      h('span', { class: 'trace-preview' + (call ? ' mono' : ''), text: preview }),
+      flags.length ? h('span', { class: error ? 'flag' : 'muted', text: flags.join(' / ') }) : null,
+      h('span', { class: 'mono muted', text: duration }));
+      const cls = [error ? 'error-span' : 'tool-span', call?.redundant ? 'redundant-span' : '',
+        error && call?.recovered ? 'recovered-span' : '', call?.recovers_error ? 'recovery-span' : ''].join(' ');
+      const tool = call ? span(heading, cls, 2, column + i, 1, () => row.click()) : null;
+      const entry = {
+        row, step, tool, key, tools: !!call, errors: error, repeat: call?.redundant,
+        text: [heading, preview, call?.arguments, !call ? s.reasoning : '', ...results.map((o) => o.content)].join('\n').toLowerCase(),
+        content: () => [
+          h('strong', { text: heading, title: [call?.redundant ? '重复调用（同工具同参）' : null,
+            error && call?.recovered ? '1–3 步内已恢复' : null,
+            call?.error_kind === 'usage' ? '工具级错误（参数/Schema/误用）' : null].filter(Boolean).join(' · ') }),
+          !call && s.message ? h('div', { class: 'msg-text', text: s.message }) : null,
+          !call && s.reasoning ? h('details', { class: 'reason', 'data-key': scope + key },
+            h('summary', { text: '思考过程' }), h('pre', { text: s.reasoning })) : null,
+          ...(call ? [h('b', { text: '输入参数' }), h('pre', { text: call.arguments })] : []),
+          ...results.flatMap((o) => [h('b', { class: o.is_error ? 'flag' : '', text: o.is_error ? '错误结果' : '结果' }),
+            h('pre', { text: o.content })]),
+        ].filter(Boolean),
+      };
+      entries.push(entry);
+    }
     column += width;
   }
-  return panel('轨迹', steps.length + ' 步 · 按操作顺序排列', h('div', { class: 'panel-body' },
+  list.append(...entries.map((item) => item.row), empty);
+  filter();
+  const summary = h('div', { class: 'trace-summary' }, badge(r.status, r.cause),
+    h('h2', { text: '执行轨迹' }),
+    h('span', { class: 'muted', text: [steps.length + ' 步', dur(r.lifecycle?.total_s ?? r.elapsed_s),
+      compact(r.total_tokens) + ' Token', usd(r.cost_usd), r.tests ? '测试 ' + r.tests.passed + '/' + r.tests.total : null].filter(Boolean).join(' · ') }),
+    h('a', { class: 'button sm', href: taskTraceHref(r.task, { job: jobName, trial: r.trial, suite: suite || t.suite || null }), text: '对比同题 Trace' }));
+  return h('section', { class: 'panel trace-reader', 'data-scope': scope }, summary, steps.length ? [
     h('div', { class: 'trace-layout' }, h('div', { class: 'trace-labels' }, h('span', { text: '步骤' }),
-      h('span', { text: '工具' })), h('div', { class: 'trace-scroll', tabindex: '0' }, chart)), detail));
+      h('span', { text: '工具' })), h('div', { class: 'trace-scroll', 'data-key': 'scroll', tabindex: '0' }, chart)),
+    h('div', { class: 'trace-toolbar' }, search, count, kind),
+    h('div', { class: 'trace-split' }, list, detail),
+  ] : h('div', { class: 'empty', text: '还没有轨迹' }));
 }
 
 function usagePanel(title, counts, empty) {
@@ -4467,7 +4531,7 @@ function usagePanel(title, counts, empty) {
     : h('div', { class: 'empty', text: empty }));
 }
 
-function identityPanel(t, jobName, suite = null) {
+function identityPanel(t, jobName) {
   const session = t.session_id || '未记录';
   const text = `job ${jobName}\ntrial ${t.row.trial}\nsession ${session}`;
   const copy = h('button', { type: 'button', class: 'button sm', onclick: async () => {
@@ -4480,7 +4544,6 @@ function identityPanel(t, jobName, suite = null) {
       h('dt', { text: '作业' }), h('dd', { class: 'mono', text: jobName }),
       h('dt', { text: 'Trial' }), h('dd', { class: 'mono', text: t.row.trial }))),
   h('div', { class: 'row-actions' },
-    h('a', { class: 'button accent sm', href: taskTraceHref(t.row.task, { job: jobName, trial: t.row.trial, suite: suite || t.suite || null }), text: '对比同题 Trace' }),
     copy));
 }
 
@@ -4533,10 +4596,9 @@ function trialBody(t, jobName, suite = null) {
         metric('单请求平均耗时', r.request_duration_ms == null ? '未采集' : msf(r.request_duration_ms), `${r.request_duration_count || 0} 个完整请求`),
         metric('服务错误 / 中断率', r.request_service_error_rate != null ? pct(r.request_service_error_rate, 1) : '未采集',
           r.request_service_error_rate != null ? `429: ${int(r.request_http_429 || 0)} · 5xx: ${int(r.request_http_5xx || 0)} · 中断: ${int(r.request_incomplete || 0)}` : '无请求级指标'))));
-  const parts = [metrics, identityPanel(t, jobName, suite)];
+  const parts = [metrics, identityPanel(t, jobName)];
   const breakdown = priceStrip(t.costs_by_schedule, t.pricing?.schedule || state.priceSchedule, 'cost_usd', true);
   if (breakdown) parts.push(panel('多口径成本对照', t.pricing?.label || null, h('div', { class: 'panel-body' }, breakdown)));
-  if (t.exception_message) parts.push(h('div', { class: 'callout', text: `${r.exception}: ${t.exception_message}` }));
   if (r.initial_composition) {
     const c = r.initial_composition;
     parts.push(panel('初始上下文窗口组成', `${int(r.initial_input_tokens)} tok`, h('div', { class: 'panel-body' }, stackBar(compositionSegments(c)),
@@ -4549,14 +4611,19 @@ function trialBody(t, jobName, suite = null) {
     .map((x) => h('div', { class: 'test' }, badge(x.status === 'passed' ? 'pass' : x.status === 'failed' ? 'fail' : 'invalid'),
       h('span', { class: 'mono', text: x.name.split('::').pop() }), x.message ? h('span', { class: 'msg', text: x.message }) : null)))
     : h('div', { class: 'empty', text: '判分没有写出逐条测试报告' });
-  parts.push(panel('判分测试', t.tests ? `${t.tests.passed}/${t.tests.total} 通过` : null, tests));
   parts.push(h('div', { class: 'grid-2' }, usagePanel('工具使用', t.tools, '没有工具调用'),
     usagePanel('Skill 使用', t.skills, '没有 Skill 调用')));
-  parts.push(tracePanel(t.steps, r.trial));
-  parts.push(h('div', { class: 'grid-2' },
-    panel('判分输出', '末尾', h('div', { class: 'panel-body' }, t.verifier_output ? h('pre', { class: 'block', text: t.verifier_output }) : h('div', { class: 'empty', text: '无' }))),
-    panel('metacodes stderr', '末尾', h('div', { class: 'panel-body' }, t.stderr ? h('pre', { class: 'block', text: t.stderr }) : h('div', { class: 'empty', text: '无' })))));
-  return parts;
+  const section = (title, ...content) => h('details', { class: 'panel profile-all-metrics', 'data-key': JSON.stringify([jobName, r.trial, title]) },
+    h('summary', { class: 'profile-settings-summary', text: title }), ...content);
+  return [
+    t.exception_message ? h('div', { class: 'callout', text: `${r.exception}: ${t.exception_message}` }) : null,
+    tracePanel(t, jobName, suite),
+    section('判分测试与日志', panel('判分测试', t.tests ? `${t.tests.passed}/${t.tests.total} 通过` : null, tests),
+      h('div', { class: 'grid-2' },
+        panel('判分输出', '末尾', h('div', { class: 'panel-body' }, t.verifier_output ? h('pre', { class: 'block', text: t.verifier_output }) : h('div', { class: 'empty', text: '无' }))),
+        panel('metacodes stderr', '末尾', h('div', { class: 'panel-body' }, t.stderr ? h('pre', { class: 'block', text: t.stderr }) : h('div', { class: 'empty', text: '无' }))))),
+    section('运行指标、会话标识与资源使用', ...parts),
+  ];
 }
 
 async function renderTrial(jobName, trialName) {
@@ -5581,12 +5648,10 @@ async function renderTraceCompare(routeReq) {
       }
     }
 
-    const swimlanePanel = h('section', { class: 'tc-panel' },
-      h('div', { class: 'tc-panel-hd' },
-        h('h2', {}, '多泳道全景矩阵', h('small', { text: '按动作语义统一跨 Harness 步骤（读/改/测/执/划），支持按类型或关键词筛选、按阶段压缩全局对比' })),
-        h('div', { class: 'tc-legend' },
-          ...TRACE_CATS.map((cat) => h('span', {}, h('i', { style: `background:${cat.color}` }), cat.label)),
-          h('span', {}, h('i', { style: 'background:#eb7c8e' }), '报错'))),
+    const swimlanePanel = h('details', { class: 'tc-panel', 'data-key': 'lanes-' + stateKey },
+      h('summary', { class: 'profile-settings-summary' },
+        h('span', {}, h('b', { text: '选择与筛选轨迹' }),
+          h('span', { class: 'muted', text: `　已选 ${viewState.picks.length} / ${allTrials.length} 条 · 步骤搜索、阶段对比与异常分析` }))),
       h('div', { class: 'tc-filter-bar' }, groupChips, scaleToggle),
       h('div', { class: 'tc-analysis-bar' }, catFilterChips, searchBox),
       insightsStrip,
@@ -5666,31 +5731,25 @@ async function renderTraceCompare(routeReq) {
             const isAct = viewState.syncStep && viewState.activeStepId === s.id;
             const ids = new Set((s.tool_calls || []).map((c) => c.id));
             const unmatched = (s.observations || []).filter((o) => !ids.has(o.call));
-            const toolNodes = (s.tool_calls || []).map((call) => {
+            const toolNodes = (s.tool_calls || []).map((call, i) => {
               const obs = (s.observations || []).filter((o) => o.call === call.id);
               const callErr = obs.some((o) => o.is_error) || Boolean(call.is_error);
               const argText = call.arguments || '';
-              const renderBlock = (label, text, isError) => {
-                if (!text) return null;
-                const longText = !viewState.expandOutputs && text.length > 320;
-                if (longText) {
-                  return h('details', { class: isError ? 'obs error' : 'obs', 'data-key': `${entry.key}-${s.id}-${call.id}-${label}` },
-                    h('summary', { text: `${label}（${text.length} 字符，点击展开）` }),
-                    h('pre', { class: 'tc-pre' + (isError ? ' err' : ''), text }));
-                }
-                return h('pre', { class: 'tc-pre' + (isError ? ' err' : ''), text });
-              };
               const callTags = [];
               if (callErr) {
                 callTags.push(call.error_kind === 'usage' ? '参数错' : call.error_kind === 'command_exit' ? '退出错' : '错误');
                 if (call.recovered) callTags.push('已恢复');
               }
               if (call.redundant) callTags.push('重复');
-              return h('div', { style: 'display:grid;gap:4px' },
-                h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap' },
-                  h('span', { class: 'tc-tool-pill' + (callErr ? ' err' : ''), text: call.name + (call.elapsed_ms != null ? ' · ' + msf(call.elapsed_ms) : '') + (callTags.length ? ' · ' + callTags.join(' / ') : '') })),
-                renderBlock('参数', argText, false),
-                ...obs.map((o) => renderBlock(o.is_error ? '错误输出' : '输出', o.content, o.is_error)));
+              const title = call.name + (call.elapsed_ms != null ? ' · ' + msf(call.elapsed_ms) : '') + (callTags.length ? ' · ' + callTags.join(' / ') : '');
+              const blocks = [
+                argText ? h('pre', { class: 'tc-pre', text: argText }) : null,
+                ...obs.map((o) => h('pre', { class: 'tc-pre' + (o.is_error ? ' err' : ''), text: o.content })),
+              ];
+              const label = h('span', { class: 'tc-tool-pill' + (callErr ? ' err' : ''), text: title });
+              if (viewState.expandOutputs) return h('div', {}, label, ...blocks);
+              return h('details', { class: 'tc-call', 'data-key': JSON.stringify([entry.key, s.id, call.id, i]) },
+                h('summary', {}, label, h('span', { class: 'trace-preview mono', text: call.action?.target || call.action?.summary || argText })), ...blocks);
             });
             const srcLabel = s.source === 'user' ? '任务' : s.source === 'agent' ? 'Agent' : s.source;
             const spCat = sp ? spanCategory(sp) : null;
@@ -5709,7 +5768,7 @@ async function renderTraceCompare(routeReq) {
             h('div', { class: 'tc-step-hd' },
               h('span', { class: 'tc-step-id' }, `Step #${s.id} · ${srcLabel}`,
                 spCatInfo ? h('span', { class: `tc-dna cat-${spCat}`, text: spCatInfo.label }) : null,
-                sp?.summary && sp.summary !== srcLabel ? h('span', { class: 'tc-step-sum mono', text: sp.summary }) : null,
+                !toolNodes.length && sp?.summary && sp.summary !== srcLabel ? h('span', { class: 'tc-step-sum mono', text: sp.summary }) : null,
                 isDiv ? h('span', { class: 'tag warn', text: '分叉' }) : null,
                 hasErr ? h('span', { class: 'tag neg', text: '报错' }) : null)),
             s.message ? h('div', { class: 'tc-step-msg', text: s.message }) : null,
@@ -5895,7 +5954,7 @@ async function renderTraceCompare(routeReq) {
           type: 'button',
           class: 'button sm' + (viewState.expandOutputs ? ' accent' : ''),
           onclick: () => { viewState.expandOutputs = !viewState.expandOutputs; redraw(); },
-        }, viewState.expandOutputs ? '收起长输出' : '展开全部输出')) : null);
+        }, viewState.expandOutputs ? '收起全部输出' : '展开全部输出')) : null);
 
     const detailPanel = h('section', { class: 'tc-panel' },
       subTabs,

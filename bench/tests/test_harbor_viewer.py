@@ -2471,6 +2471,38 @@ ctx.api = async () => {
         self.assertEqual(result["boardAfterTableTables"], 1)
         self.assertEqual(result["boardSelectedAfterTable"], 2)
 
+    def test_trial_trace_filters_individual_calls_and_clears_stale_details(self):
+        result = self._run_js("""
+const walk = (node) => [node, ...(node.children || []).flatMap(walk)];
+FakeNode.prototype.click = function () { this.dispatch('click'); };
+const root = ctx.tracePanel({ row: { task: 'task', trial: 'a' }, steps: [{
+  id: 1, source: 'agent', message: 'inspect',
+  tool_calls: [{ id: 'a', name: 'Read', arguments: 'first' }, { id: 'b', name: 'Read', arguments: 'second' }],
+  observations: [{ call: 'b', content: 'Not found', is_error: true }, { call: 'a', content: 'OK' },
+    { call: 'unknown', content: 'unmatched' }],
+}] }, 'job');
+const traceNodes = walk(root);
+const detail = traceNodes.find(n => n.className === 'trace-detail');
+const initial = detail.textContent;
+traceNodes.find(n => (n.className || '').includes('error-span')).click();
+const selected = detail.textContent;
+const input = traceNodes.find(n => n.tagName === 'input');
+input.value = 'NOT FOUND';
+input.dispatch('input');
+const matches = traceNodes.filter(n => n.className === 'trace-row' && !n.hidden).length;
+const kind = traceNodes.find(n => n.tagName === 'select');
+kind.value = 'repeat';
+kind.dispatch('change');
+console.log(JSON.stringify({initial, selected, matches, empty: detail.textContent}));
+""")
+        self.assertIn("unmatched", result["initial"])
+        self.assertIn("second", result["selected"])
+        self.assertIn("Not found", result["selected"])
+        self.assertNotIn("first", result["selected"])
+        self.assertNotIn("unmatched", result["selected"])
+        self.assertEqual(result["matches"], 1)
+        self.assertEqual(result["empty"], "")
+
     def test_trace_compare_supports_cross_harness_and_intra_harness_swimlanes(self):
         result = self._run_js("""
 (async () => {
