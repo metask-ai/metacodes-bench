@@ -61,8 +61,6 @@ def _mean(values):
 
 
 def _reprice_row(row, rate, schedule):
-    if schedule == prices.RECORDED:
-        return row
     if rate is not None:
         cost = prices.compute_cost(
             rate,
@@ -93,8 +91,6 @@ def _clear_summary_costs(group):
 
 
 def _reprice_task_summary(group, rate, schedule):
-    if schedule == prices.RECORDED:
-        return group
     tbs = group.get("tokens_by_status")
     if not isinstance(tbs, dict) or rate is None:
         return _clear_summary_costs(group) if schedule == prices.BASETEN else group
@@ -104,7 +100,7 @@ def _reprice_task_summary(group, rate, schedule):
         bucket = tbs.get(st) or {}
         priced_trials = int(bucket.get("trials") or 0)
         cost = prices.compute_bucket_cost(rate, bucket) if priced_trials > 0 else 0.0
-        if schedule == prices.OPENROUTER:
+        if schedule != prices.BASETEN:
             fallback_trials = int(bucket.get("fallback_trials") or 0)
             fallback_cost = float(bucket.get("fallback_cost") or 0.0)
         else:
