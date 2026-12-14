@@ -1094,6 +1094,25 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(x_trial["behavior"]["redundant_calls"], 1)
         self.assertEqual(x_trial["behavior"]["first_error_step"], 3)
 
+    def test_shell_program_names_the_command_a_shell_call_runs(self):
+        from bench.harbor.bench import trace_analysis
+
+        cases = {
+            "cd /app && grep -rn foo . | head": "grep",
+            "FOO=1 timeout -s KILL 300 python3 -m pytest -q": "python3",
+            "bash -lc 'cd x; git status'": "git",
+            "cd /app && for f in a b; do echo \"== $f\"; cat \"$f\"; done": "cat",
+            "cd /app && echo '=== x'; cat dist/a.js": "cat",
+            "cd /tmp && CP=$(cat cp.txt) && java -cp \"$CP\" Main": "java",
+            "(PORT=3100 npx next start > n.log 2>&1 &) ; sleep 4": "npx",
+            "if [ -f a ]; then make test; fi": "make",
+            "sleep 5": "sleep",
+            "cd /app": "cd",
+            "": "?",
+        }
+        self.assertEqual({cmd: trace_analysis.shell_program("Bash", {"command": cmd}) for cmd in cases}, cases)
+        self.assertIsNone(trace_analysis.shell_program("Read", {"file_path": "a.py"}))
+
     def test_trace_analysis_handles_paths_shell_patches_outcomes_and_unavailable(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
