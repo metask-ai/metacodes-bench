@@ -1402,13 +1402,14 @@ class Workbench:
         candidates.update(p["job"] for p in picks if isinstance(p, dict) and isinstance(p.get("job"), str))
         receipts = self.result_records()
         hidden = self.library.worker_only()
-        by_id, by_job = _profile_lookup(self.profile_records())
+        records = self.profile_records()
+        by_id, by_job = _profile_lookup(records)
         openrouter_models = self._openrouter_models()
         buckets: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
         suites_seen: Dict[str, str] = {}
         models_seen = set()
         remote_tasks = set()
-        seen_visible = False
+        running = False
         unavailable_error: Optional[results.WorkerUnavailable] = None
 
         def bare_task(name: Any) -> Optional[str]:
@@ -1417,8 +1418,6 @@ class Workbench:
             return name.split("/", 1)[1] if "/" in name else name
 
         def add_job_items(job_name: str, header: Dict[str, Any], items, run: Optional[Dict[str, Any]]) -> None:
-            nonlocal seen_visible
-            seen_visible = True
             job_suite = header.get("suite")
             job_suite_name = header.get("suite_name") or header.get("dataset")
             job_model = (run or {}).get("model") or header.get("model")
@@ -1523,12 +1522,17 @@ class Workbench:
             if task in snapshot_tasks or task in declared:
                 candidates.add(job_name)
 
+        views = {}
         for job_name in sorted(candidates):
             run = receipts.get(job_name)
             try:
                 view = self.job_view(job_name, runs=receipts, price=schedule, openrouter_models=openrouter_models)
             except results.WorkerUnavailable as exc:
                 unavailable_error = unavailable_error or exc
+                snapshot = (run or {}).get("worker_summary") or {}
+                summary = (snapshot.get("tasks") or {}).get(task)
+                if job_name in by_job and summary:
+                    views[job_name] = {**(snapshot.get("view") or {}), "name": job_name, "task_summaries": {task: summary}}
                 continue
             if not view:
                 continue
@@ -1537,8 +1541,32 @@ class Workbench:
                 continue
             if run and run.get("result_owner"):
                 remote_tasks.add(task)
+            views[job_name] = {**view, "rows": matching}
+
+        selected = {name: view["rows"] for name, view in views.items()
+                    if name not in by_job and not view.get("profile")}
+        for record in records:
+            latest, _ = latest_results(record, views)
+            for _, name, rows in latest.values():
+                if isinstance(rows, dict):
+                    continue
+                for row in rows:
+                    selected.setdefault(row.get("job") or name, []).append(row)
+
+        if not selected and unavailable_error is not None:
+            raise unavailable_error
+        if not views:
+            return None
+
+        for job_name, rows in selected.items():
+            view = views[job_name]
+            run = receipts.get(job_name)
             items = []
-            for row in matching:
+            for row in rows:
+                if row["status"] == "running":
+                    running = True
+                if row["status"] not in data.VALID:
+                    continue
                 trace_error = None
                 try:
                     detail = (self.worker_read(run, "trial", row["trial"])
@@ -1558,23 +1586,14 @@ class Workbench:
                     if trace_error is None:
                         trace_error = "轨迹明细不可用"
                 items.append((row["trial"], row, detail, trace_available, trace_error))
-            add_job_items(job_name, view, items, run)
+            if items:
+                add_job_items(job_name, view, items, run)
 
-        if not seen_visible:
-            if unavailable_error is not None:
-                raise unavailable_error
-            return None
         groups = []
         for group in buckets.values():
             group["trials"].sort(key=lambda t: t.get("attempt_number") or 0)
-            group["trials"].sort(
-                key=lambda t: (1 if t["authoritative"] else 0, t.get("job_started_at") or "", t["job"]),
-                reverse=True,
-            )
-            passed = sum(1 for t in group["trials"] if t["status"] == "pass")
-            valid = sum(1 for t in group["trials"] if t["status"] in data.VALID)
-            group["passed"] = passed
-            group["valid"] = valid
+            group["passed"] = sum(1 for t in group["trials"] if t["status"] == "pass")
+            group["valid"] = len(group["trials"])
             group["total"] = len(group["trials"])
             groups.append(group)
         groups.sort(key=lambda g: (g["label"], g.get("suite") or ""))
@@ -1585,6 +1604,7 @@ class Workbench:
         all_tasks = sorted(set(self.library.task_names(hidden - set(receipts))) | remote_tasks)
         return {
             "task": task,
+            "running": running,
             "pricing": {
                 "schedule": schedule,
                 "label": prices.SCHEDULE_LABELS[schedule],

@@ -1977,9 +1977,12 @@ collide with them. The trial page lists the step as 安装 harness.
 
 To compare traces, select a metacodes profile and a harness profile in the
 Profiles list and open 逐题对比; in each task row, every column after the
-baseline has a 轨迹对比 link that opens the baseline's trial and that
-column's side by side (`#/trace/<job>/<trial>/<job>/<trial>`), with their
-step and tool spans, tool counts, tokens, cost and time.
+baseline has a 轨迹对比 link for side-by-side comparison
+(`#/trace/<job>/<trial>/<job>/<trial>`). The trace page shows only valid
+attempts counted by each profile for that suite, model and task. It respects
+an authoritative run when set and otherwise follows the profile's rerun and
+resume rules. Standalone jobs show their valid attempts. Earlier and invalid
+attempts remain accessible from the original job.
 
 The Harness picker takes several choices at once: any number of metacodes
 versions and the other harnesses, each with its fixed version, up to 8. One
