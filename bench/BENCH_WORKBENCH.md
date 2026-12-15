@@ -1050,7 +1050,11 @@ are those of the default executor (the top level for the default suite).
 
 Cancel sends `cancel` on the channel: the driver interrupts Harbor (SIGINT,
 then SIGKILL after 20 seconds). A login that can no longer be refreshed
-cancels the same way and fails the run with the reason above.
+cancels the same way and fails the run with the reason above. Once Harbor
+has exited, however the run ended, the driver force-removes every container
+and network of the run's trials (compose projects named after the trial
+directories under the job), so sidecars a killed Harbor never tore down do
+not stay running. Local runs do the same when their Harbor child ends.
 
 A lost connection does not end the run. When the channel closes, or no
 heartbeat arrives for 90 seconds, the worker ends that session and starts

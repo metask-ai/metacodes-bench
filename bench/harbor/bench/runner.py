@@ -672,6 +672,9 @@ class RunManager:
                     error = f"执行进程已停止更新，未能确认远程评测已停止（{reason}）；请检查执行机器后再次点击停止"
             else:
                 confirmed, reason = stop_local_child(current.get("child_pid"), name, timeout=self.CHILD_STOP_TIMEOUT)
+                if confirmed and spec.get("jobs_dir"):
+                    from bench.harbor.bench.remote import remove_job_trial_docker
+                    remove_job_trial_docker(Path(spec["jobs_dir"]) / name)
                 if confirmed:
                     error = "执行进程已停止更新，已终止残留评测进程，请检查运行日志"
                 else:

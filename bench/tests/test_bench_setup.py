@@ -3617,6 +3617,37 @@ class NetworkSetupTest(SetupFixture):
         self.assertEqual((containers, networks), (1, 1))
         self.assertEqual(removed, [("docker", "rm", "cid_old"), ("docker", "network", "rm", "nid_old")])
 
+    def test_remove_job_trial_docker_removes_running_sidecars_of_the_job_only(self):
+        job_dir = Path(self.tmp.name) / "jobs" / "bench-run"
+        (job_dir / "Cumulative-Layout-Shift__RxCLz9G").mkdir(parents=True)
+        (job_dir / "job.log").write_text("")
+        removed = []
+
+        def fake_run(argv, **_kwargs):
+            if argv[:2] == ["docker", "ps"]:
+                out = (
+                    "cid_side cumulative-layout-shift__rxclz9g__env\n"
+                    "cid_verifier cumulative-layout-shift__rxclz9g__verifier__grade\n"
+                    "cid_other cumulative-layout-shift__spijedp__env\n"
+                    "cid_pg metacodes-bench\n"
+                )
+                return subprocess.CompletedProcess(argv, 0, out, "")
+            if argv[:3] == ["docker", "network", "ls"]:
+                out = (
+                    "nid_side cumulative-layout-shift__rxclz9g__env_default\n"
+                    "nid_other cumulative-layout-shift__spijedp__env_default\n"
+                    "nid_bridge bridge\n"
+                )
+                return subprocess.CompletedProcess(argv, 0, out, "")
+            removed.append(tuple(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        self.assertEqual(remote.job_directory(["harbor", "run", "-o", "/j", "--job-name", "bench-run", "-y"]),
+                         Path("/j/bench-run"))
+        self.assertEqual(remote.remove_job_trial_docker(job_dir, run_cmd=fake_run), (2, 1))
+        self.assertEqual(removed, [("docker", "rm", "-f", "cid_side", "cid_verifier"),
+                                   ("docker", "network", "rm", "nid_side")])
+
     def test_workbench_egress_probe_failure_is_explained(self):
         self.tunnel_ports()
         self.add_ssh_executor(metrics_bind="127.0.0.1", egress="workbench")
