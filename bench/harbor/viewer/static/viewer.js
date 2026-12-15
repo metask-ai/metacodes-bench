@@ -6429,14 +6429,14 @@ const TRIAGE_ORDER = new Map(TRIAGE.map(([key], i) => [key, i]));
 function harnessInvalid(r) {
   return r.status === 'invalid' && (/^(provider|agent):/.test(r.cause || '') || r.cause === 'NonZeroAgentExitCodeError');
 }
-function testRatio(t) { return t && t.total ? t.passed / t.total : -1; }
+function testRatio(t) { return t && t.total && t.passed < t.total ? t.passed / t.total : -1; }
 function triageTask(runsByJob) {
   const [own, ...others] = runsByJob;
   const valid = own.filter((r) => VALID_STATUSES.includes(r.status));
   const passed = own.filter((r) => r.status === 'pass').length;
   const otherPassed = others.flat().filter((r) => r.status === 'pass').length;
   const harness = own.filter(harnessInvalid).length;
-  const best = valid.filter((r) => r.status !== 'pass' && r.tests?.total).map((r) => r.tests)
+  const best = valid.filter((r) => r.status !== 'pass').map((r) => r.tests).filter((t) => testRatio(t) >= 0)
     .sort((a, b) => testRatio(b) - testRatio(a))[0] || null;
   let kind = 'env';
   if (!own.length || (!valid.length && harness)) kind = 'no_run';
@@ -6445,7 +6445,7 @@ function triageTask(runsByJob) {
   else if (passed) kind = 'flaky';
   else kind = otherPassed ? 'others_pass' : 'none_pass';
   return { kind, passed, valid: valid.length, runs: own.length, otherPassed, harness, best,
-    nearMiss: Boolean(best && best.passed < best.total && testRatio(best) >= 0.8) };
+    nearMiss: testRatio(best) >= 0.8 };
 }
 function triageNote(t) {
   if (!t.runs) return '主 agent 没有这道题';

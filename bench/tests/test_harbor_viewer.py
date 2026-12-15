@@ -1406,6 +1406,7 @@ console.log(JSON.stringify(out));
         self.assertTrue(result["others_pass"]["nearMiss"])
         self.assertEqual(result["flaky"]["harness"], 1)
         self.assertFalse(result["scoreless"]["nearMiss"])
+        self.assertIsNone(result["scoreless"]["best"])
 
     def test_login_page_shows_the_exit_code_and_log_of_a_failed_login(self):
         result = self._run_js("""
