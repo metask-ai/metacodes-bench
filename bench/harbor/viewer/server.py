@@ -302,6 +302,8 @@ def make_handler(workbench: Workbench, public_url=None):
                 self.send_json({**workbench.jobs(query.get("profile") or "all", price=query.get("price")), "can_run": self.authorized()})
             elif path == "/api/job":
                 self.send_found(workbench.job(query.get("name", ""), price=query.get("price")), "no such job")
+            elif path == "/api/triage":
+                self.send_found(workbench.triage((query.get("jobs") or "").split(","), query.get("primary")), "no such job")
             elif path == "/api/trial":
                 self.send_found(workbench.trial(query.get("job", ""), query.get("trial", ""), price=query.get("price")), "no such trial")
             elif path == "/api/task-traces":
