@@ -20,6 +20,7 @@ from bench.harbor.profiling import (JUDGE_TOKEN_ENV, TimingRelay, auth_for, plac
 from bench.harbor.bench import credentials
 from bench.harbor.store.ingest import WorkerSync
 from bench.harbor.bench.executors import RemoteRun, signal_group, tunnel_unbound
+from bench.harbor.bench.remote import remove_job_trial_docker
 
 
 def path_argument(value, prefix=""):
@@ -385,6 +386,7 @@ def main(argv=None):
                     atomic_json(record_path, record)
                     last_write = time.monotonic()
                 time.sleep(0.25)
+            remove_job_trial_docker(Path(spec["jobs_dir"]) / spec["name"])
             record.pop("child_pid", None)
             record.update(status="failed" if expired else "cancelled" if cancelled else
                           ("finished" if process.returncode == 0 else "failed"),

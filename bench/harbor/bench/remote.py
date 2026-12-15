@@ -949,6 +949,65 @@ def prune_orphan_trial_docker(min_age_seconds=ORPHAN_DOCKER_AGE_SECONDS, now_utc
     return removed_containers, removed_networks
 
 
+def compose_project_name(name):
+    name = name.lower()
+    if not re.match(r"^[a-z0-9]", name):
+        name = "0" + name
+    return re.sub(r"[^a-z0-9_-]", "-", name)
+
+
+def job_directory(argv, cwd=None):
+    argv = list(argv or ())
+    options = dict(zip(argv, argv[1:]))
+    if "-o" not in options or "--job-name" not in options:
+        return None
+    return Path(cwd or ".") / options["-o"] / options["--job-name"]
+
+
+def remove_job_trial_docker(job_dir, run_cmd=subprocess.run):
+    try:
+        prefixes = tuple(compose_project_name(path.name) + "__" for path in Path(job_dir).iterdir() if path.is_dir())
+    except (OSError, TypeError):
+        return 0, 0
+    if not prefixes:
+        return 0, 0
+    removed_containers = 0
+    removed_networks = 0
+    try:
+        listed = run_cmd(
+            ["docker", "ps", "-a", "--filter", "label=com.docker.compose.project",
+             "--format", '{{.ID}} {{.Label "com.docker.compose.project"}}'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        )
+        container_ids = [
+            parts[0] for line in (listed.stdout or "").splitlines()
+            for parts in [line.split(None, 1)]
+            if listed.returncode == 0 and len(parts) == 2 and parts[1].startswith(prefixes)
+        ]
+        if container_ids:
+            done = run_cmd(["docker", "rm", "-f"] + container_ids,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+            if done.returncode == 0:
+                removed_containers = len(container_ids)
+        nets = run_cmd(
+            ["docker", "network", "ls", "--format", "{{.ID}} {{.Name}}"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        )
+        net_ids = [
+            parts[0] for line in (nets.stdout or "").splitlines()
+            for parts in [line.split(None, 1)]
+            if nets.returncode == 0 and len(parts) == 2 and parts[1].startswith(prefixes)
+        ]
+        if net_ids:
+            done = run_cmd(["docker", "network", "rm"] + net_ids,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            if done.returncode == 0:
+                removed_networks = len(net_ids)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return removed_containers, removed_networks
+
+
 def run_harbor(spec, argv, env, stop, hung_up, egress, cwd, prepare, finish, run_dir, control, handoff):
 
     def finishing():
@@ -957,9 +1016,10 @@ def run_harbor(spec, argv, env, stop, hung_up, egress, cwd, prepare, finish, run
                 beating("finish", stop, finish)
             except Exception as exc:  # the run's outcome is reported regardless
                 print(f"清理失败：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        removed_c, removed_n = remove_job_trial_docker(job_directory(argv, cwd))
         pruned_c, pruned_n = prune_orphan_trial_docker()
-        if pruned_c or pruned_n:
-            emit("docker_prune", containers=pruned_c, networks=pruned_n)
+        if removed_c or removed_n or pruned_c or pruned_n:
+            emit("docker_prune", containers=removed_c + pruned_c, networks=removed_n + pruned_n)
 
     if prepare is not None:
         try:
