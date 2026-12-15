@@ -855,6 +855,7 @@ function route() {
   if (parts[0] === 'leaderboard' && parts[1] === 'artificial-analysis') return { view: 'artificial-analysis' };
   if (parts[0] === 'leaderboard' && parts[1] === 'primary') return { view: 'primary-board' };
   if (parts[0] === 'leaderboard') return { view: 'leaderboard', suite: parts[1] || null };
+  if (parts[0] === 'triage') return { view: 'triage', jobs: (parts[1] || '').split(',').filter(Boolean), primary: query.primary || null };
   if (parts[0] === 'compare') return { view: 'compare', jobs: (parts[1] || '').split(',').filter(Boolean) };
   if (parts[0] === 'batch' && parts[1]) return { view: 'batch', batch: parts[1] };
   if (parts[0] === 'trace' && parts[1] === 'task' && parts[2]) {
@@ -979,6 +980,7 @@ async function render() {
     else if (r.view === 'primary-board') node = await renderPrimaryBoard();
     else if (r.view === 'trace') node = await renderTraceCompare(r);
     else if (r.view === 'batch') node = await renderBatch(r.batch);
+    else if (r.view === 'triage') node = await renderTriage(r.jobs, r.primary);
     else node = await renderCompare(r.jobs, r.profile);
     // Keep open <details> and scroll position across a live refresh.
     const open = new Set([...document.querySelectorAll('#app details[open]')].map((d) => d.dataset.key));
@@ -6129,7 +6131,8 @@ async function renderCompare(names, profileId) {
       h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' },
         h('span', { class: 'tag', text: '价格：' + (jobs[0]?.pricing?.label || PRICE_LABELS[state.priceSchedule]) }),
         modelsAcrossJobs.size > 1 ? h('span', { class: 'tag warn', text: `含 ${modelsAcrossJobs.size} 个不同模型` }) : null,
-        suiteName ? h('span', { class: 'tag', text: '评测集：' + suiteName }) : null, exportBtn));
+        suiteName ? h('span', { class: 'tag', text: '评测集：' + suiteName }) : null,
+        h('a', { class: 'button sm accent', href: triageHref(jobs.map((j) => j.name), jobs[0].name), text: '题目分类看板 →' }), exportBtn));
 
     const points = jobs.map((j) => commonCostPass(j, common));
     const commonRates = jobs.map((_, i) => common.length ? common.filter((t) => byJob[i].get(t).status === 'pass').length / common.length : null);
@@ -6402,6 +6405,61 @@ function commonCostPass(job, tasks) {
 }
 function dominated(a, b) {
   return b.cost <= a.cost && b.pass >= a.pass && (b.cost < a.cost || b.pass > a.pass);
+}
+
+// ------------------------------------------------------------ triage board
+const TRIAGE_TONE = { no_run: 'neg', others_pass: 'neg', flaky: 'warn', none_pass: 'acc', stable: 'pos', env: '' };
+const STATUS_LETTER = { pass: 'P', partial: 'p', fail: 'F', timeout: 'T', invalid: 'I', running: '…' };
+function triageHref(jobs, primary) {
+  return '#/triage/' + jobs.map(encodeURIComponent).join(',') + (primary ? '?primary=' + encodeURIComponent(primary) : '');
+}
+function triageReason(t) {
+  if (!t.runs) return '主 agent 没有这道题';
+  const best = t.best_tests;
+  return [
+    `通过 ${t.passed}/${t.valid} 次有效`,
+    t.other_passed ? `别家通过 ${t.other_passed} 次` : '别家 0 次',
+    best ? `${t.near_miss ? '差一点' : '最好'} ${best.passed}/${best.total}` : null,
+    t.harness_invalid ? `接口/agent 作废 ${t.harness_invalid}` : null,
+  ].filter(Boolean).join(' · ');
+}
+async function renderTriage(names, primary) {
+  navCurrent('overview');
+  $('#title').textContent = '题目分类看板';
+  crumbs([{ text: 'Profiles', href: '#/' }, { text: '多版本对比', href: '#/compare/' + names.map(encodeURIComponent).join(',') }, { text: '题目分类' }]);
+  state.live = false;
+  if (!names.length) return panel('题目分类', null, h('div', { class: 'empty', text: '从多版本对比台进入，或在地址里给出作业名。' }));
+  const data = await api('/api/triage?jobs=' + names.map(encodeURIComponent).join(',') + (primary ? '&primary=' + encodeURIComponent(primary) : ''));
+  const jobLabel = (j) => j.profile_name || j.name;
+  const picker = h('select', { 'aria-label': '主 agent', onchange: (e) => { location.hash = triageHref(names, e.target.value); } },
+    data.jobs.map((j) => h('option', { value: j.name, selected: j.name === data.primary, text: jobLabel(j) })));
+  const total = data.groups.reduce((n, g) => n + g.tasks.length, 0);
+  const tiles = h('div', { class: 'triage-tiles' }, data.groups.map((g) => h('a', { class: 'triage-tile ' + TRIAGE_TONE[g.kind], href: null, title: g.hint,
+    onclick: () => document.getElementById('triage-' + g.kind)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) },
+  h('strong', { text: String(g.tasks.length) }), h('span', { text: g.label }))));
+  const head = h('section', { class: 'cmp-ctrl' },
+    h('div', { class: 'cmp-chips' }, h('span', { class: 'muted', style: 'font-size:12px', text: '主 agent：' }), picker,
+      h('span', { class: 'muted', style: 'font-size:12px', text: `${total} 道题 · 按先看顺序分组，组内按别家通过次数、离满分的距离排序` })),
+    tiles);
+  const jobsHead = () => data.jobs.map((j, i) => h('th', {}, h('span', { style: `color:${profileColor(i)};margin-right:5px`, text: '★' }),
+    h('span', { text: jobLabel(j) }), h('span', { class: 'sub mono', text: i === 0 ? '主 agent' : '对照' })));
+  const panels = data.groups.filter((g) => g.tasks.length).map((g) => {
+    const rows = g.tasks.map((t) => h('tr', {},
+      h('td', { class: 'mono' }, h('div', { class: 'cmp3-task-cell' }, h('span', { text: t.task }),
+        h('a', { class: 'cmp3-trace', href: taskTraceHref(t.task, { jobs: data.jobs.map((j) => j.name) }), text: '多维轨迹对比 →' }))),
+      h('td', { class: 'triage-why', text: triageReason(t) }),
+      ...t.cells.map((cells, i) => h('td', {}, cells.length ? h('div', { class: 'triage-runs' }, cells.map((c) => h('a', {
+        class: 'triage-run s-' + c.status,
+        href: `#/job/${encodeURIComponent(data.jobs[i].name)}/${encodeURIComponent(c.trial)}`,
+        title: `第 ${c.attempt_number || 1} 次 · ${STATUS[c.status] || c.status}${c.cause ? ' · ' + c.cause : ''}`,
+      }, h('b', { text: STATUS_LETTER[c.status] || '?' }), h('small', { text: c.tests?.total ? `${c.tests.passed}/${c.tests.total}` : '—' })))) : dash()))));
+    return h('section', { class: 'panel', id: 'triage-' + g.kind },
+      h('div', { class: 'panel-heading' }, h('h2', {}, h('span', { class: 'tag ' + TRIAGE_TONE[g.kind], text: g.label }), ' ', String(g.tasks.length), h('small', { text: g.hint }))),
+      h('div', { class: 'table-scroll' }, h('table', { class: 'matrix triage-table' },
+        h('thead', {}, h('tr', {}, h('th', { text: '任务' }), h('th', { text: '依据' }), ...jobsHead())),
+        h('tbody', {}, rows))));
+  });
+  return h('div', {}, head, ...panels);
 }
 
 // ------------------------------------------------------------ public leaderboards

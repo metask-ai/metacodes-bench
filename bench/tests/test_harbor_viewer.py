@@ -833,6 +833,11 @@ class ServerTest(unittest.TestCase):
         status, headers, body = self.get("/api/job.csv?name=pilot")
         self.assertEqual(status, 200)
         self.assertIn("attachment", headers["Content-Disposition"])
+        status, _, body = self.get("/api/triage?jobs=pilot")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["primary"], "pilot")
+        status, _, _ = self.get("/api/triage?jobs=pilot,missing")
+        self.assertEqual(status, 404)
 
     def test_task_traces_picks_are_resolved_by_server(self):
         picks = urllib.parse.quote(json.dumps([{"job": "pilot", "trial": "task__aaa"}]))

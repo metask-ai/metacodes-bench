@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from bench.harbor import suites
 from bench.harbor.command import HARNESSES, harness_view
 from bench.harbor.suites import artificial_analysis, leaderboards
-from bench.harbor.bench import builds, data, datasets, executors, monitor, prices, primary_scores, results, trace_analysis
+from bench.harbor.bench import builds, data, datasets, executors, monitor, prices, primary_scores, results, trace_analysis, triage
 from bench.harbor.bench.harness_versions import HarnessVersions
 from bench.harbor.bench.profiles import (
     ITEM_DONE,
@@ -1341,6 +1341,12 @@ class Workbench:
                 "pillar_matrix": pillar_matrix,
                 "self_board": self_board,
                 "boards": boards, "unranked": unranked}
+
+    def triage(self, names, primary=None) -> Optional[Dict[str, Any]]:
+        jobs = [self.job(name) for name in dict.fromkeys(n for n in names if n)]
+        if not jobs or any(job is None for job in jobs):
+            return None
+        return triage.triage(jobs, primary)
 
     def job(self, name, price=None) -> Optional[Dict[str, Any]]:
         if isinstance(name, str) and RUN_JOIN in name:
