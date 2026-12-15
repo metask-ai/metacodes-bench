@@ -24,6 +24,17 @@ def harness_invalid(row: Dict[str, Any]) -> bool:
     return code.startswith(("provider:", "agent:")) or code == "other:NonZeroAgentExitCodeError"
 
 
+def failure_kind(row: Dict[str, Any]) -> Optional[str]:
+    status = row.get("status")
+    if status in ("pass", "running"):
+        return None
+    if status == "timeout" or (row.get("cause") or "").startswith("limit:"):
+        return "limit"
+    if status != "invalid":
+        return "judged"
+    return "harness" if harness_invalid(row) else "env"
+
+
 def _ratio(tests: Optional[Dict[str, Any]]) -> float:
     return tests["passed"] / tests["total"] if tests and tests.get("total") else -1.0
 
@@ -32,10 +43,14 @@ def classify(own: Sequence[Dict[str, Any]], others: Sequence[Dict[str, Any]]) ->
     valid = [r for r in own if r.get("status") in VALID]
     passed = sum(1 for r in own if r.get("status") == "pass")
     other_passed = sum(1 for r in others if r.get("status") == "pass")
-    harness = sum(1 for r in own if harness_invalid(r))
+    failures = {"judged": 0, "limit": 0, "harness": 0, "env": 0}
+    for r in own:
+        kind = failure_kind(r)
+        if kind:
+            failures[kind] += 1
     scored = [t for t in (r.get("tests") for r in valid if r.get("status") != "pass") if t and t.get("total") and t["passed"] < t["total"]]
     best = max(scored, key=_ratio, default=None)
-    if not own or (not valid and harness):
+    if not own or (not valid and failures["harness"]):
         kind = "no_run"
     elif not valid:
         kind = "env"
@@ -51,7 +66,7 @@ def classify(own: Sequence[Dict[str, Any]], others: Sequence[Dict[str, Any]]) ->
         "valid": len(valid),
         "runs": len(own),
         "other_passed": other_passed,
-        "harness_invalid": harness,
+        "failures": failures,
         "best_tests": best,
         "near_miss": _ratio(best) >= NEAR_MISS,
     }

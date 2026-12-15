@@ -6418,9 +6418,12 @@ function triageReason(t) {
   const best = t.best_tests;
   return [
     `通过 ${t.passed}/${t.valid} 次有效`,
+    t.failures.judged ? `判分失败 ${t.failures.judged}` : null,
+    t.failures.limit ? `超限/超时 ${t.failures.limit}` : null,
+    t.failures.harness ? `harness 中断 ${t.failures.harness}` : null,
+    t.failures.env ? `环境 ${t.failures.env}` : null,
     t.other_passed ? `别家通过 ${t.other_passed} 次` : '别家 0 次',
     best ? `${t.near_miss ? '差一点' : '最好'} ${best.passed}/${best.total}` : null,
-    t.harness_invalid ? `接口/agent 作废 ${t.harness_invalid}` : null,
   ].filter(Boolean).join(' · ');
 }
 async function renderTriage(names, primary) {
