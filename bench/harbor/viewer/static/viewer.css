@@ -928,3 +928,14 @@ details[open]>.profile-settings-summary::after{content:"收起 ▴"}
   .home-lane-row { grid-template-columns: minmax(0,1fr); padding:14px }
   .home-section-head { padding:12px 14px }
 }
+.queue-panel>summary{cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.queue-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.queue-list{max-height:320px;overflow:auto;padding:0 12px 12px}
+.queue-row{display:grid;grid-template-columns:28px 230px 190px 110px 1fr;gap:10px;align-items:center;width:100%;padding:5px 8px;border:0;border-bottom:1px solid var(--rule);background:none;color:var(--text);text-align:left;font:inherit;font-size:12px;cursor:pointer}
+.queue-row:hover{background:var(--raised)}.queue-row.current{background:rgba(106,157,217,.14);box-shadow:inset 2px 0 var(--accent)}
+.queue-task{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.queue-why{color:var(--muted)}
+.queue-runs{display:inline-flex;gap:3px}
+.queue-run{width:18px;height:18px;border-radius:3px;display:grid;place-items:center;font-style:normal;font-size:10px;background:var(--inv)}
+.queue-run.s-pass{background:var(--ok)}.queue-run.s-partial{background:var(--part)}.queue-run.s-fail{background:var(--bad)}.queue-run.s-timeout{background:var(--tout)}
+.queue-run.s-invalid{background:repeating-linear-gradient(-45deg,var(--inv) 0 3px,#2b2c33 3px 6px);color:var(--muted)}
+.queue-panel>summary::-webkit-details-marker{display:none}.queue-panel>summary h2{margin-right:auto}

@@ -55,6 +55,7 @@ const state = { auto: true, countdown: POLL_S, timer: null, busy: false, overvie
   boardModel: {}, boardExpanded: {}, boardSelected: {}, boardPareto: {},
   selfBoardSelection: new Map(),
   pillarMatrixModel: 'all', baselineExpanded: false,
+  queueJobs: new Map(), queuePrimary: null, queueScrolledFor: null,
   compareBaseline: null, compareFilter: 'all', compareSearch: '',
   scheduleEditorOpen: false, scheduleDraft: null,
   traceState: {}, traceTrialCache: new Map(), traceSeq: 0 };
@@ -4981,6 +4982,110 @@ function syncTraceHighlight(rootNode, activeStepId, syncStep, pickKeys) {
   }
 }
 
+const QUEUE_KINDS = [
+  ['no_run', 'harness 中断 · 没有完整运行', 'neg', '主 agent 全部无效且有 agent 或接口原因：先修 harness'],
+  ['near_miss', '别人能过 · 差一点', 'neg', '0 次通过，对照 agent 通过过，最好一次的测试已过 80% 以上'],
+  ['others_pass', '别人能过 · 差距大', 'neg', '0 次通过，对照 agent 通过过'],
+  ['flaky_interrupt', '不稳定 · 多为中断/超限', 'warn', '通过过，失败多是 harness 中断、超轮数或超时：先看 harness'],
+  ['flaky_judged', '不稳定 · 判分失败', 'warn', '通过过，失败多是完整跑完但判分没过：对比成功和失败轨迹找分叉点'],
+  ['none_pass', '谁都没过 · 先查题目', 'acc', '所有 agent 都没通过：先查题目和判分'],
+  ['stable', '稳定通过', 'pos', '每次有效运行都通过'],
+  ['env', '环境问题 · 排除', '', '全部无效且都是环境、安装或判分原因'],
+];
+const QUEUE_ORDER = new Map(QUEUE_KINDS.map(([key], i) => [key, i]));
+const RUN_LETTER = { pass: 'P', partial: 'p', fail: 'F', timeout: 'T', invalid: 'I', running: '…' };
+function runBucket(r) {
+  if (r.status === 'pass' || r.status === 'running') return null;
+  if (r.status === 'timeout' || /^limit:/.test(r.cause || '')) return 'limit';
+  if (r.status !== 'invalid') return 'judged';
+  return /^(provider|agent):/.test(r.cause || '') || r.cause === 'NonZeroAgentExitCodeError' ? 'harness' : 'env';
+}
+function testShare(t) { return t && t.total && t.passed < t.total ? t.passed / t.total : -1; }
+function queueEntry(task, own, others) {
+  const buckets = { judged: 0, limit: 0, harness: 0, env: 0 };
+  for (const r of own) if (runBucket(r)) buckets[runBucket(r)] += 1;
+  const valid = own.filter((r) => ['pass', 'partial', 'fail', 'timeout'].includes(r.status)).length;
+  const passed = own.filter((r) => r.status === 'pass').length;
+  const otherPassed = others.filter((r) => r.status === 'pass').length;
+  const best = own.filter((r) => r.status !== 'pass').map((r) => r.tests).filter((t) => testShare(t) >= 0)
+    .sort((a, b) => testShare(b) - testShare(a))[0] || null;
+  let kind;
+  if (!own.length || (!valid && buckets.harness)) kind = 'no_run';
+  else if (!valid) kind = 'env';
+  else if (passed === valid) kind = 'stable';
+  else if (passed) kind = buckets.harness + buckets.limit >= buckets.judged ? 'flaky_interrupt' : 'flaky_judged';
+  else if (!otherPassed) kind = 'none_pass';
+  else kind = testShare(best) >= 0.8 ? 'near_miss' : 'others_pass';
+  return { task, kind, own, passed, valid, otherPassed, best, buckets };
+}
+function analysisQueue(jobs) {
+  const runs = jobs.map((j) => {
+    const m = new Map();
+    for (const r of j.rows || []) {
+      if (!m.has(r.task)) m.set(r.task, []);
+      m.get(r.task).push(r);
+    }
+    for (const list of m.values()) list.sort((a, b) => (a.attempt_number || 0) - (b.attempt_number || 0));
+    return m;
+  });
+  const tasks = [...new Set(runs.flatMap((m) => [...m.keys()]))];
+  return tasks.map((task) => queueEntry(task, runs[0].get(task) || [], runs.slice(1).flatMap((m) => m.get(task) || [])))
+    .sort((a, b) => QUEUE_ORDER.get(a.kind) - QUEUE_ORDER.get(b.kind) || b.otherPassed - a.otherPassed
+      || testShare(b.best) - testShare(a.best) || a.task.localeCompare(b.task));
+}
+function queueWhy(e) {
+  const b = e.buckets;
+  return [
+    `通过 ${e.passed}/${e.valid}`,
+    b.judged ? `判分失败 ${b.judged}` : null,
+    b.limit ? `超限/超时 ${b.limit}` : null,
+    b.harness ? `harness 中断 ${b.harness}` : null,
+    b.env ? `环境 ${b.env}` : null,
+    e.otherPassed ? `别家通过 ${e.otherPassed}` : null,
+    e.best ? `最好 ${e.best.passed}/${e.best.total}` : null,
+  ].filter(Boolean).join(' · ');
+}
+async function loadQueueJobs(names) {
+  return Promise.all(names.map(async (name) => {
+    const cached = state.queueJobs.get(name);
+    if (cached && !cached.running) return cached;
+    const job = await api('/api/job?name=' + encodeURIComponent(name));
+    state.queueJobs.set(name, job);
+    return job;
+  }));
+}
+function queuePanel(jobs, taskName, switchTask, redraw) {
+  const names = jobs.map((j) => j.name);
+  const primary = names.includes(state.queuePrimary) ? state.queuePrimary : names[0];
+  const ordered = [jobs.find((j) => j.name === primary), ...jobs.filter((j) => j.name !== primary)];
+  const queue = analysisQueue(ordered);
+  const idx = queue.findIndex((e) => e.task === taskName);
+  const next = queue.slice(idx + 1).find((e) => e.kind !== 'stable' && e.kind !== 'env');
+  const label = (j) => j.profile_name || j.name;
+  const picker = h('select', { class: 'tc-select', 'aria-label': '主 agent', onchange: (e) => { state.queuePrimary = e.target.value; redraw(); } },
+    ordered.map((j) => h('option', { value: j.name, selected: j.name === primary, text: '主 agent：' + label(j) })));
+  const rows = queue.map((e, i) => {
+    const [, kindLabel, tone, hint] = QUEUE_KINDS[QUEUE_ORDER.get(e.kind)];
+    return h('button', { type: 'button', class: 'queue-row' + (e.task === taskName ? ' current' : ''), title: hint, onclick: () => switchTask(e.task) },
+      h('span', { class: 'mono faint', text: String(i + 1) }),
+      h('span', { class: 'mono queue-task', text: e.task }),
+      h('span', { class: 'tag ' + tone, text: kindLabel }),
+      h('span', { class: 'queue-runs mono' }, e.own.map((r) => h('i', { class: 'queue-run s-' + r.status, text: RUN_LETTER[r.status] || '?' }))),
+      h('span', { class: 'queue-why', text: queueWhy(e) }));
+  });
+  const list = h('div', { class: 'queue-list', 'data-scroll-key': 'analysis-queue' }, rows);
+  if (state.queueScrolledFor !== taskName) {
+    state.queueScrolledFor = taskName;
+    setTimeout(() => { list.scrollTop = Math.max(0, idx - 3) * 34; }, 0);
+  }
+  return h('details', { class: 'panel queue-panel', open: true, 'data-key': 'analysis-queue' },
+    h('summary', { class: 'panel-heading' },
+      h('h2', {}, '分析队列', h('small', { text: idx >= 0 ? `当前第 ${idx + 1} / ${queue.length} 道 · ${QUEUE_KINDS[QUEUE_ORDER.get(queue[idx].kind)][1]}` : `${queue.length} 道题` })),
+      h('div', { class: 'queue-actions' }, picker,
+        next ? h('button', { type: 'button', class: 'button sm accent', onclick: (ev) => { ev.preventDefault(); switchTask(next.task); } }, `下一道待查：${next.task} →`) : null)),
+    list);
+}
+
 async function renderTraceCompare(routeReq) {
   navCurrent('overview');
   const schedule = state.priceSchedule;
@@ -5107,6 +5212,7 @@ async function renderTraceCompare(routeReq) {
   };
 
   const failedLoads = new Map();
+  const queueJobs = routeReq.jobs.length >= 2 ? await loadQueueJobs(routeReq.jobs).catch(() => null) : null;
 
   return localView((redraw, viewRoot) => {
     const missing = viewState.picks.filter((p) => {
@@ -5960,7 +6066,7 @@ async function renderTraceCompare(routeReq) {
       subTabs,
       viewState.subTab === 'steps' ? renderStepsTab() : viewState.subTab === 'tests' ? renderTestsTab() : renderCtxTab());
 
-    return h('div', { class: 'tc-shell' }, topBar, swimlanePanel, detailPanel);
+    return h('div', { class: 'tc-shell' }, queueJobs ? queuePanel(queueJobs, taskName, switchTask, redraw) : null, topBar, swimlanePanel, detailPanel);
   });
 }
 

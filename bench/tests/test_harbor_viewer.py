@@ -1378,6 +1378,24 @@ vm.runInContext(fs.readFileSync({json.dumps(str(self.VIEWER_JS))}, 'utf8'), ctx)
         proc = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8", check=True)
         return json.loads(proc.stdout)
 
+    def test_analysis_queue_splits_categories_by_failure_cause(self):
+        result = self._run_js("""
+const queue = vm.runInContext('analysisQueue', ctx);
+const r = (task, status, cause = null, tests = null) => ({ task, status, cause, tests });
+const ours = { rows: [
+  r('flaky-judged', 'pass'), r('flaky-judged', 'fail', null, { passed: 5, total: 7 }), r('flaky-judged', 'fail'),
+  r('flaky-cut', 'pass'), r('flaky-cut', 'fail', 'limit: max_turns'), r('flaky-cut', 'invalid', 'provider: NonZeroAgentExitCodeError'),
+  r('close', 'fail', null, { passed: 59, total: 60 }), r('far', 'fail', null, { passed: 1, total: 5 }),
+  r('scoreless', 'fail', null, { passed: 1, total: 1 }), r('broken', 'invalid', 'agent: unsupported_skills'),
+  r('gpu', 'invalid', 'environment: gpu_runtime'),
+] };
+const other = { rows: [r('close', 'pass'), r('far', 'pass'), r('broken', 'pass'), r('scoreless', 'fail')] };
+console.log(JSON.stringify(queue([ours, other]).map((e) => [e.task, e.kind])));
+""")
+        self.assertEqual(result, [["broken", "no_run"], ["close", "near_miss"], ["far", "others_pass"],
+                                  ["flaky-cut", "flaky_interrupt"], ["flaky-judged", "flaky_judged"],
+                                  ["scoreless", "none_pass"], ["gpu", "env"]])
+
     def test_login_page_shows_the_exit_code_and_log_of_a_failed_login(self):
         result = self._run_js("""
 ctx.api = async (url) => url === '/api/workbench'
