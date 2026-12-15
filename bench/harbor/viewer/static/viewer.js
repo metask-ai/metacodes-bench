@@ -6276,8 +6276,9 @@ async function renderCompare(names, profileId) {
       else if (b.status === 'pass' && c.status !== 'pass') kind = 'regress';
       else if (b.status === 'pass' && c.status === 'pass') kind = 'same_pass';
       const tokDelta = deltaRel(c?.total_tokens, b?.total_tokens);
-      return { task, rows, kind, changed, tokDelta };
-    });
+      const triage = triageTask(attemptsByJob.map((m) => m.get(task) || []));
+      return { task, rows, kind, changed, tokDelta, triage };
+    }).sort((a, b) => triageRank(a.triage, b.triage) || a.task.localeCompare(b.task));
     const flowCounts = {
       gain: classified.filter((x) => x.kind === 'gain').length,
       same_pass: classified.filter((x) => x.kind === 'same_pass').length,
@@ -6312,6 +6313,14 @@ async function renderCompare(names, profileId) {
     const filterChips = h('div', { class: 'chips', style: 'padding:0' }, filterMeta.map(([key, label, cnt]) =>
       h('button', { type: 'button', class: 'chip', 'aria-pressed': String(state.compareFilter === key),
         onclick: () => { state.compareFilter = key; redraw(); } }, label, ' ', h('span', { class: 'mono faint', text: String(cnt) }))));
+    const triageChips = h('div', { class: 'chips triage-chips', style: 'padding:0' },
+      h('span', { class: 'muted', style: 'font-size:12px', text: `题目分类（主 agent：${titleOf(jobs[0])}）` }),
+      TRIAGE.map(([key, label, cls, hint]) => {
+        const cnt = classified.filter((x) => x.triage.kind === key).length;
+        return cnt ? h('button', { type: 'button', class: 'chip triage-' + key, title: hint, 'aria-pressed': String(state.compareFilter === 'triage:' + key),
+          onclick: () => { state.compareFilter = state.compareFilter === 'triage:' + key ? 'all' : 'triage:' + key; redraw(); } },
+        h('span', { class: cls, text: label }), ' ', h('span', { class: 'mono faint', text: String(cnt) })) : null;
+      }));
     const search = h('input', { type: 'search', placeholder: '搜索任务', value: state.compareSearch, 'aria-label': '搜索对比任务',
       onfocus: () => { state.editing = true; }, onblur: () => { state.editing = false; },
       oninput: (e) => { state.compareSearch = e.target.value; drawMatrix(); } });
@@ -6334,6 +6343,7 @@ async function renderCompare(names, profileId) {
         if (state.compareFilter === 'regress' && x.kind !== 'regress') return false;
         if (state.compareFilter === 'fail' && x.kind !== 'same_fail') return false;
         if (state.compareFilter === 'invalid' && x.kind !== 'invalid' && x.kind !== 'fixed_invalid') return false;
+        if (state.compareFilter.startsWith('triage:') && x.triage.kind !== state.compareFilter.slice(7)) return false;
         return !q || x.task.toLowerCase().includes(q);
       });
       tbody.replaceChildren(...(visible.length ? visible.map((x) => {
@@ -6346,6 +6356,7 @@ async function renderCompare(names, profileId) {
           h('td', { class: 'mono' }, h('div', { class: 'cmp3-task-cell' },
             h('span', { text: x.task }),
             h('a', { class: 'cmp3-trace', href: taskTraceHref(x.task, { jobs: allJobNames, suite: sharedSuite }), text: '多维轨迹对比 →' }))),
+          triageCell(x.triage),
           ...x.rows.map((r, i) => {
             if (!r) return h('td', {}, dash());
             const attempts = attemptsByJob[i].get(x.task) || [r];
@@ -6365,13 +6376,14 @@ async function renderCompare(names, profileId) {
           h('td', {}, h('span', { class: 'trend-badge ' + cls, text: label })),
           h('td', { class: 'num mono' + (x.tokDelta ? (x.tokDelta.value < 0 ? ' pos' : x.tokDelta.value > 0 ? ' neg' : '') : ' faint'),
             text: x.tokDelta ? x.tokDelta.text : '—' }));
-      }) : [h('tr', {}, h('td', { colspan: jobs.length + 3, class: 'empty', text: '没有符合条件的对比任务' }))]));
+      }) : [h('tr', {}, h('td', { colspan: jobs.length + 4, class: 'empty', text: '没有符合条件的对比任务' }))]));
     }
     drawMatrix();
 
     const matrixTable = h('div', { class: 'table-scroll' }, h('table', { class: 'matrix' },
       h('thead', {}, h('tr', {},
         h('th', { text: '任务' }),
+        h('th', {}, '题目分类', h('span', { class: 'sub', text: '主 agent = 基准' })),
         ...jobs.map((j, i) => h('th', {},
           h('span', { style: `color:${colors[i]};margin-right:5px`, text: '★' }),
           h('span', { text: titleOf(j) }),
@@ -6385,7 +6397,8 @@ async function renderCompare(names, profileId) {
         h('th', { class: 'num' }, 'Token 变化', h('span', { class: 'sub', text: '候选 vs 基准' })))),
       tbody));
     const matrixPanel = panel(sameProfile ? `${jobs.length} 份作业逐题演进矩阵` : `${jobs.length} 版本逐题演进矩阵`, '点击任意单元格直达 Trial 轨迹与判分详情',
-      h('div', {}, h('div', { class: 'panel-body toolbar', style: 'justify-content:space-between' }, filterChips, search), matrixTable));
+      h('div', {}, h('div', { class: 'panel-body toolbar', style: 'justify-content:space-between' }, filterChips, search),
+        h('div', { class: 'panel-body toolbar' }, triageChips), matrixTable));
     return [ctrlBar, summaryPanel, providerPanel, flowBar, matrixPanel];
   });
 }
@@ -6402,6 +6415,55 @@ function commonCostPass(job, tasks) {
 }
 function dominated(a, b) {
   return b.cost <= a.cost && b.pass >= a.pass && (b.cost < a.cost || b.pass > a.pass);
+}
+
+const TRIAGE = [
+  ['no_run', '主 agent 没有完整运行', 'neg', '全部无效且有 agent/接口原因：先修 harness'],
+  ['others_pass', '未通过，别人能过', 'neg', '有完整运行但 0 次通过，对照 agent 至少通过 1 次：有成功轨迹可对照'],
+  ['flaky', '不稳定', 'warn', '至少通过 1 次，但不是每次有效运行都过：对比成功和失败轨迹找分叉点'],
+  ['none_pass', '未通过，谁都没过', 'acc', '所有 agent 都没通过：先查题目和判分'],
+  ['stable', '稳定通过', 'pos', '每次有效运行都通过'],
+  ['env', '环境问题，排除', '', '全部无效且都是环境、安装或判分原因'],
+];
+const TRIAGE_ORDER = new Map(TRIAGE.map(([key], i) => [key, i]));
+function harnessInvalid(r) {
+  return r.status === 'invalid' && (/^(provider|agent):/.test(r.cause || '') || r.cause === 'NonZeroAgentExitCodeError');
+}
+function testRatio(t) { return t && t.total ? t.passed / t.total : -1; }
+function triageTask(runsByJob) {
+  const [own, ...others] = runsByJob;
+  const valid = own.filter((r) => VALID_STATUSES.includes(r.status));
+  const passed = own.filter((r) => r.status === 'pass').length;
+  const otherPassed = others.flat().filter((r) => r.status === 'pass').length;
+  const harness = own.filter(harnessInvalid).length;
+  const best = valid.filter((r) => r.status !== 'pass' && r.tests?.total).map((r) => r.tests)
+    .sort((a, b) => testRatio(b) - testRatio(a))[0] || null;
+  let kind = 'env';
+  if (!own.length || (!valid.length && harness)) kind = 'no_run';
+  else if (!valid.length) kind = 'env';
+  else if (passed === valid.length) kind = 'stable';
+  else if (passed) kind = 'flaky';
+  else kind = otherPassed ? 'others_pass' : 'none_pass';
+  return { kind, passed, valid: valid.length, runs: own.length, otherPassed, harness, best,
+    nearMiss: Boolean(best && best.passed < best.total && testRatio(best) >= 0.8) };
+}
+function triageNote(t) {
+  if (!t.runs) return '主 agent 没有这道题';
+  return [
+    `通过 ${t.passed}/${t.valid} 次有效`,
+    t.otherPassed ? `别家通过 ${t.otherPassed} 次` : '别家 0 次',
+    t.best ? `${t.nearMiss ? '差一点 ' : '最好 '}${t.best.passed}/${t.best.total}` : null,
+    t.harness ? `接口/agent 作废 ${t.harness}` : null,
+  ].filter(Boolean).join(' · ');
+}
+function triageCell(t) {
+  const [, label, cls, hint] = TRIAGE[TRIAGE_ORDER.get(t.kind)];
+  return h('td', {}, h('span', { class: 'tag ' + cls, title: hint, text: label }),
+    h('span', { class: 'sub mono', text: triageNote(t) }));
+}
+function triageRank(a, b) {
+  return TRIAGE_ORDER.get(a.kind) - TRIAGE_ORDER.get(b.kind) || b.otherPassed - a.otherPassed
+    || testRatio(b.best) - testRatio(a.best);
 }
 
 // ------------------------------------------------------------ public leaderboards

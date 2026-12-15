@@ -1378,6 +1378,35 @@ vm.runInContext(fs.readFileSync({json.dumps(str(self.VIEWER_JS))}, 'utf8'), ctx)
         proc = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8", check=True)
         return json.loads(proc.stdout)
 
+    def test_triage_classifies_a_task_from_the_primary_agent_attempts(self):
+        result = self._run_js("""
+const triage = vm.runInContext('triageTask', ctx);
+const run = (status, cause = null, tests = null) => ({ status, cause, tests });
+const P = run('pass'); const F = run('fail', null, { passed: 10, total: 11 });
+const api = run('invalid', 'provider: NonZeroAgentExitCodeError'); const env = run('invalid', 'environment: gpu_runtime');
+const cases = {
+  flaky: [[P, F, api, F], [F]],
+  others_pass: [[F, api], [P]],
+  none_pass: [[F, F], [F, env]],
+  no_run: [[api, api], [P]],
+  env: [[env, env], [F]],
+  stable: [[P, P, env], [F]],
+  missing: [[], [P]],
+  scoreless: [[run('fail', null, { passed: 1, total: 1 })], [F]],
+};
+const out = {};
+for (const [name, runs] of Object.entries(cases)) out[name] = triage(runs);
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(
+            {name: t["kind"] for name, t in result.items()},
+            {"flaky": "flaky", "others_pass": "others_pass", "none_pass": "none_pass", "no_run": "no_run",
+             "env": "env", "stable": "stable", "missing": "no_run", "scoreless": "none_pass"},
+        )
+        self.assertTrue(result["others_pass"]["nearMiss"])
+        self.assertEqual(result["flaky"]["harness"], 1)
+        self.assertFalse(result["scoreless"]["nearMiss"])
+
     def test_login_page_shows_the_exit_code_and_log_of_a_failed_login(self):
         result = self._run_js("""
 ctx.api = async (url) => url === '/api/workbench'
