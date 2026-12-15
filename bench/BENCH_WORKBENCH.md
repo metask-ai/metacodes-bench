@@ -364,14 +364,17 @@ The trial queue hook the metacodes agent installs in Harbor
    only when the local image store lacks it; a task built from `environment/` is built under its
    `metacodes-prebuild-<digest>` tag unless that tag exists. Pulls and builds
    are tried up to 3 times. At most 4 of these run at once, and trials that
-   need the same image or build wait for one operation. The task's clock
-   starts here.
+   need the same image or build wait for one operation.
 3. **运行**: the trial takes its slot. When its preparation finished earlier
    it starts at once (就绪等待 is the time in between; after a preparation
    that failed the same wait is 准备失败后等待, and Harbor pulls or builds
    again once the trial starts). When its turn comes
    while it is still preparing, it keeps preparing inside its slot (开始后准备)
    and starts when that ends; the first wave of a run always does.
+
+The pages' 用时 starts when the trial takes its slot: 排队, 预准备 before the
+slot, 就绪等待 and 准备失败后等待 are waiting for a slot, shown beside it and
+not counted. `total_s` in the API keeps its meaning below.
 
 Preparation never decides a trial's result: when it fails, or the task has
 no local directory (a `-d` registry run on the local executor), Harbor
