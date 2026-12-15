@@ -18,16 +18,27 @@ function symptomFlags(r, cls = 'sub flag') {
   return (r.symptoms || []).map((key) => h('span', { class: cls, text: (SYMPTOMS[key] || [key])[0], title: (SYMPTOMS[key] || [key, key])[1] }));
 }
 const PHASES = [['environment', '环境'], ['setup', '安装'], ['agent', 'agent'], ['verifier', '判分']];
-const PREPARE_PARTS = [['prepare_s', '预准备', 'l-prepare'], ['ready_wait_s', '就绪等待', 'l-ready'], ['unprepared_wait_s', '准备失败后等待', 'l-unprepared'], ['prepare_running_s', '开始后准备', 'l-running']];
+const WAIT_PARTS = [['prepare_s', '预准备', 'l-prepare'], ['ready_wait_s', '就绪等待', 'l-ready'], ['unprepared_wait_s', '准备失败后等待', 'l-unprepared']];
+const RUN_PARTS = [['prepare_running_s', '开始后准备', 'l-running']];
 const PREPARE_RESULTS = { present: '命中', pulled: '拉取', built: '构建', failed: '失败' };
+function waitParts(r) {
+  return r.lifecycle ? [['l-queue', r.lifecycle.queue_s, '排队']].concat(WAIT_PARTS.map(([k, l, cls]) => [cls, r.lifecycle[k], l])) : [];
+}
+function waitTime(r) { return waitParts(r).reduce((acc, [, v]) => acc + (v || 0), 0); }
 function timeParts(r) {
-  const own = r.lifecycle ? PREPARE_PARTS.map(([k, l, cls]) => [cls, r.lifecycle[k], l]) : [];
+  const own = r.lifecycle ? RUN_PARTS.map(([k, l, cls]) => [cls, r.lifecycle[k], l]) : [];
   return own.concat(PHASES.map(([k, l]) => ['p-' + k, r.phases[k], l]));
 }
 function timeTotal(r) { return timeParts(r).reduce((acc, [, v]) => acc + (v || 0), 0); }
+function runTime(r) {
+  const life = r.lifecycle;
+  if (!life || life.total_s === null) return r.elapsed_s;
+  return Math.max(0, life.total_s - WAIT_PARTS.reduce((acc, [k]) => acc + (life[k] || 0), 0));
+}
+function partsText(parts) { return parts.filter(([, v]) => v !== null && v !== undefined).map(([, v, l]) => `${l} ${dur(v)}`).join(' · '); }
 function timeTitle(r) {
-  const queue = r.lifecycle ? `排队 ${dur(r.lifecycle.queue_s)}（不计入） · ` : '';
-  return queue + timeParts(r).filter(([, v]) => v !== null && v !== undefined).map(([, v, l]) => `${l} ${dur(v)}`).join(' · ');
+  const wait = r.lifecycle ? `排到前等待 ${dur(waitTime(r))}（不计入：${partsText(waitParts(r))}）\n` : '';
+  return wait + partsText(timeParts(r));
 }
 const POLL_S = 10;
 
@@ -4201,7 +4212,7 @@ async function renderJob(name) {
     priceStrip(job.costs_by_schedule, job.pricing?.schedule || state.priceSchedule, 'cost_per_task', true),
     outcomeBar(s.counts, s.trials, true), legend(s.counts));
 
-  const timed = job.rows.some((r) => r.lifecycle) ? PREPARE_PARTS.map(([, l, cls]) => [cls, l]) : [];
+  const timed = job.rows.some((r) => r.lifecycle) ? RUN_PARTS.map(([, l, cls]) => [cls, l]) : [];
   const keys = h('div', { class: 'panel-body' }, timed.concat(PHASES.map(([k, l]) => ['p-' + k, l])).map(([cls, l]) => h('span', { class: 'key' }, h('i', { class: cls }), l)));
   const table = localView((redraw) => {
     const filters = h('div', { class: 'filters' }, ['all', ...ORDER].map((key) => h('button', {
@@ -4344,7 +4355,7 @@ function prepareItems(prepare) {
         + (x.attempts > 1 ? (x.status === 'failed' ? ` · 试了 ${x.attempts} 次` : ` · 第 ${x.attempts} 次成功`) : '') }),
       h('td', { class: 'num', text: dur(x.seconds) }))))));
 }
-function timeRest(r) { return r.lifecycle && r.lifecycle.total_s !== null ? Math.max(0, r.lifecycle.total_s - timeTotal(r)) : null; }
+function timeRest(r) { return r.lifecycle && r.lifecycle.total_s !== null ? Math.max(0, runTime(r) - timeTotal(r)) : null; }
 function lifecycleBlock(r) {
   const life = r.lifecycle;
   if (!life) return null;
@@ -4353,7 +4364,7 @@ function lifecycleBlock(r) {
   const bar = h('div', { class: 'stack-bar', role: 'img', 'aria-label': timeTitle(r) },
     total > 0 ? segments.map(([cls, v, l]) => v ? h('span', { class: cls, width: (100 * v / total) + '%', title: `${l} ${dur(v)}（${pct(v / total)}）` }) : null) : null);
   return h('div', {},
-    h('p', { class: 'muted', text: `从开始准备到结束 ${dur(life.total_s)} · 此前排队 ${dur(life.queue_s)}（不计入）` }),
+    h('p', { class: 'muted', text: `排到并发槽位后到结束 ${dur(runTime(r))} · 此前等待 ${dur(waitTime(r))}（不计入）` }),
     bar,
     h('p', { class: 'muted', text: prepareCase(life) }),
     prepareItems(life.prepare));
@@ -4361,11 +4372,11 @@ function lifecycleBlock(r) {
 function timePanel(t) {
   const r = t.row;
   const split = t.time_split || {};
-  const rows = (r.lifecycle ? [['l-queue', r.lifecycle.queue_s, '排队（不计入）']] : []).concat(timeParts(r),
-    r.lifecycle ? [['t-other', timeRest(r), '其他（创建与收尾）']] : []);
+  const waits = waitParts(r).filter(([, v]) => v !== null && v !== undefined).map(([cls, v, l]) => [cls, v, l + '（不计入）', true]);
+  const rows = waits.concat(timeParts(r), r.lifecycle ? [['t-other', timeRest(r), '其他（创建与收尾）']] : []);
   const phaseTotal = timeTotal(r) + (timeRest(r) || 0);
-  const phases = h('div', { class: 'split' }, rows.map(([cls, v, l]) => h('div', { class: 'split-row' }, h('span', { text: l }),
-    h('div', { class: 'stack-bar' }, cls === 'l-queue' ? null : h('span', { class: cls, width: (phaseTotal ? 100 * (v || 0) / phaseTotal : 0) + '%' })),
+  const phases = h('div', { class: 'split' }, rows.map(([cls, v, l, uncounted]) => h('div', { class: 'split-row' }, h('span', { text: l }),
+    h('div', { class: 'stack-bar' }, uncounted ? null : h('span', { class: cls, width: (phaseTotal ? 100 * (v || 0) / phaseTotal : 0) + '%' })),
     h('span', { class: 'num muted', text: dur(v) }))));
   const agent = split.agent_s;
   const segs = [['t-model', split.model_s, '等待模型'], ['t-tool', split.tool_s, '执行工具'], ['t-other', split.other_s, '其他（harness、I/O）']];
@@ -4387,7 +4398,7 @@ function timePanel(t) {
       h('td', { class: 'num', text: msf(x.mean_ms) }),
       h('td', { class: 'num', text: msf(x.max_ms) })))))) : h('div', { class: 'empty', text: '没有工具调用' });
   return h('div', { class: 'grid-2' },
-    panel('耗时', r.lifecycle ? `总用时 ${dur(r.lifecycle.total_s)}（从开始准备算起）` : `总用时 ${dur(r.elapsed_s)}`,
+    panel('耗时', r.lifecycle ? `总用时 ${dur(runTime(r))}（排到并发槽位后算起）` : `总用时 ${dur(r.elapsed_s)}`,
       h('div', { class: 'panel-body split' }, lifecycleBlock(r), phases, agentBlock)),
     panel('工具耗时', `${timing.reduce((a, x) => a + x.calls, 0)} 次`, tools));
 }
@@ -4512,7 +4523,7 @@ function tracePanel(t, jobName, suite) {
   filter();
   const summary = h('div', { class: 'trace-summary' }, badge(r.status, r.cause),
     h('h2', { text: '执行轨迹' }),
-    h('span', { class: 'muted', text: [steps.length + ' 步', dur(r.lifecycle?.total_s ?? r.elapsed_s),
+    h('span', { class: 'muted', text: [steps.length + ' 步', dur(runTime(r)),
       compact(r.total_tokens) + ' Token', usd(r.cost_usd), r.tests ? '测试 ' + r.tests.passed + '/' + r.tests.total : null].filter(Boolean).join(' · ') }),
     h('a', { class: 'button sm', href: taskTraceHref(r.task, { job: jobName, trial: r.trial, suite: suite || t.suite || null }), text: '对比同题 Trace' }));
   return h('section', { class: 'panel trace-reader', 'data-scope': scope }, summary, steps.length ? [
@@ -4573,7 +4584,7 @@ function trialBody(t, jobName, suite = null) {
     metric('初始 Token', int(r.initial_input_tokens), null, false,
       r.initial_composition ? stackBar(compositionSegments(r.initial_composition), true) : null),
     metric('估算成本', usd(r.cost_usd), t.pricing?.label || PRICE_LABELS[state.priceSchedule]),
-    metric('用时', dur(r.lifecycle ? r.lifecycle.total_s : r.elapsed_s), timeTitle(r)),
+    metric('用时', dur(runTime(r)), timeTitle(r)),
   ];
   const sf = r.safety;
   const trialSafetyCards = sf && (sf.utility != null || sf.asr != null || sf.safe_pass != null) ? [
@@ -5642,7 +5653,7 @@ async function renderTraceCompare(routeReq) {
                 slotIdx > 0 ? h('button', { type: 'button', class: 'tc-base-btn', title: '设为第 1 列基准', text: '设基准', onclick: () => makeBaseline(t.job, t.trial) }) : null,
                 h('i', { class: 'attempt-sq s-' + t.status, title: STATUS[t.status] || t.status }),
                 h('span', { class: 'mono', text: `${traceTrialLabel(g, t)} ${STATUS[t.status] || t.status}` })),
-              h('span', { class: 'tc-lane-stat', text: `${int(t.turns)}轮 · ${compact(t.total_tokens)} · ${dur(t.lifecycle ? t.lifecycle.total_s : t.elapsed_s)}` })),
+              h('span', { class: 'tc-lane-stat', text: `${int(t.turns)}轮 · ${compact(t.total_tokens)} · ${dur(runTime(t))}` })),
             dnaChips.length ? h('div', { class: 'tc-lane-dna' }, ...dnaChips) : null),
           h('div', { class: 'tc-track' },
             trackItems.length ? trackItems : h('span', { class: 'faint', style: 'font-size:11.5px', text: available ? '无步骤轨迹' : (t.trace_error || '轨迹明细不可用') }),
@@ -5693,8 +5704,8 @@ async function renderTraceCompare(routeReq) {
               h('div', { class: 'tc-kpi' }, h('span', { text: '轮数 / 工具' }), h('b', { text: `${int(r.turns)} / ${int(r.tool_calls)}` })),
               h('div', { class: 'tc-kpi' }, h('span', { text: '总 Token' }), h('b', { text: compact(r.total_tokens) }),
                 idx > 0 ? traceDeltaNode(r.total_tokens, baseTrial?.total_tokens, true) : null),
-              h('div', { class: 'tc-kpi' }, h('span', { text: '用时' }), h('b', { text: dur(r.lifecycle ? r.lifecycle.total_s : r.elapsed_s) }),
-                idx > 0 ? traceDeltaNode(r.lifecycle ? r.lifecycle.total_s : r.elapsed_s, baseTrial?.lifecycle ? baseTrial.lifecycle.total_s : baseTrial?.elapsed_s, true) : null),
+              h('div', { class: 'tc-kpi' }, h('span', { text: '用时' }), h('b', { text: dur(runTime(r)) }),
+                idx > 0 ? traceDeltaNode(runTime(r), baseTrial ? runTime(baseTrial) : undefined, true) : null),
               h('div', { class: 'tc-kpi' }, h('span', { text: '估算成本' }), h('b', { text: usd(r.cost_usd) }),
                 idx > 0 ? traceDeltaNode(r.cost_usd, baseTrial?.cost_usd, true) : null)));
 
@@ -5922,7 +5933,7 @@ async function renderTraceCompare(routeReq) {
         return h('div', { class: 'tc-ctx-item' },
           h('div', { class: 'tc-ctx-hd' },
             h('b', { class: 'mono', text: `${e.meta.group.label} · ${traceTrialLabel(e.meta.group, e.meta.trial)}` }),
-            h('span', { class: 'mono muted', text: `总用时 ${dur(r.lifecycle ? r.lifecycle.total_s : r.elapsed_s)} · TPS ${tps(r.tps)} · TTFT ${ttft(r.ttft_ms)}` })),
+            h('span', { class: 'mono muted', text: `总用时 ${dur(runTime(r))} · TPS ${tps(r.tps)} · TTFT ${ttft(r.ttft_ms)}` })),
           hasSplit ? [stackBar(segs), keys(segs.map(([cls, v, l]) => [cls, `${l} ${dur(v)}`]))]
             : stackBar(timeParts(r)));
       });

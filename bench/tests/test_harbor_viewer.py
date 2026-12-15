@@ -1383,6 +1383,19 @@ vm.runInContext(fs.readFileSync({json.dumps(str(self.VIEWER_JS))}, 'utf8'), ctx)
         proc = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8", check=True)
         return json.loads(proc.stdout)
 
+    def test_trial_time_starts_at_the_slot_and_leaves_out_waiting(self):
+        result = self._run_js("""
+const runTime = vm.runInContext('runTime', ctx);
+const waitTime = vm.runInContext('waitTime', ctx);
+const ready = { elapsed_s: 1385, phases: {}, lifecycle: { queue_s: 31686, prepare_s: 2, ready_wait_s: 11100,
+  unprepared_wait_s: null, prepare_running_s: null, total_s: 12487 } };
+const caught = { elapsed_s: 300, phases: {}, lifecycle: { queue_s: 60, prepare_s: 20, ready_wait_s: null,
+  unprepared_wait_s: null, prepare_running_s: 10, total_s: 332 } };
+console.log(JSON.stringify({ ready: [runTime(ready), waitTime(ready)], caught: [runTime(caught), waitTime(caught)],
+  legacy: runTime({ elapsed_s: 42, phases: {}, lifecycle: null }) }));
+""")
+        self.assertEqual(result, {"ready": [1385, 42788], "caught": [312, 80], "legacy": 42})
+
     def test_login_page_shows_the_exit_code_and_log_of_a_failed_login(self):
         result = self._run_js("""
 ctx.api = async (url) => url === '/api/workbench'
