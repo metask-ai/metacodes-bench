@@ -19,7 +19,7 @@ from bench.harbor.profiling import (JUDGE_TOKEN_ENV, TimingRelay, auth_for, plac
                                     route_problem, upstream_for)
 from bench.harbor.bench import credentials
 from bench.harbor.store.ingest import WorkerSync
-from bench.harbor.bench.executors import RemoteRun, signal_group, tunnel_unbound
+from bench.harbor.bench.executors import RemoteRun, is_unreachable_ssh_message, signal_group, tunnel_unbound
 from bench.harbor.bench.remote import remove_job_trial_docker
 
 
@@ -99,6 +99,10 @@ def child_process(spec, env):
 class LaunchRefused(ValueError):
     """A launch refused for a reason the run record states."""
 
+    def __init__(self, message: str, *, transient: bool = False):
+        super().__init__(message)
+        self.transient = transient
+
 
 def prepare(spec, env):
     """Resolve the run's credential and start its relay.
@@ -135,17 +139,17 @@ def prepare(spec, env):
         env[JUDGE_TOKEN_ENV] = judge_token
     record = bool(spec.get("metrics_enabled", True))
     if (spec.get("executor") or {}).get("kind") == "ssh":
-        # The relay must sit beside the Docker daemon that runs the trials,
-        # so the remote driver starts it; here only files are staged.
         remote = RemoteRun(spec)
         remote.judge_credential = judge_secret
+        record = record and spec["executor"].get("metrics_enabled", True)
         try:
             remote.stage()
-        except ValueError as exc:  # staging messages are user-facing, secret-free
-            raise LaunchRefused(str(exc)) from None
-        record = record and spec["executor"].get("metrics_enabled", True)
-        remote_spec = remote.remote_spec(upstream, auth, record=record)
-        return {**spec, "remote_spec_path": remote.upload_run(remote_spec)}, remote, source
+            remote_spec = remote.remote_spec(upstream, auth, record=record)
+            remote_spec_path = remote.upload_run(remote_spec)
+        except ValueError as exc:
+            message = str(exc)
+            raise LaunchRefused(message, transient=is_unreachable_ssh_message(message)) from None
+        return {**spec, "remote_spec_path": remote_spec_path}, remote, source
     relay = TimingRelay(upstream, source, Path(spec["jobs_dir"]) / spec["name"] / ".bench-metrics",
                         bind=spec.get("metrics_bind") or "172.17.0.1",
                         public_host=spec.get("metrics_host"),
@@ -212,6 +216,9 @@ def supervise_remote(remote, spec, env, spec_path, record_path, record, source=N
             return True
         if cancelled_at is None and remote.retry_tunnel(secret_env, source.current):
             return True
+        if (cancelled_at is None and hasattr(remote, "retry_transient_start")
+                and remote.retry_transient_start(secret_env, source.current)):
+            return True
         return remote.reconnect(source.current, cancelled_at)
 
     while channel_open():
@@ -251,22 +258,27 @@ def supervise_remote(remote, spec, env, spec_path, record_path, record, source=N
     if remote.reconnects:
         record["reconnects"] = remote.reconnects
     stamp_credential(record, source)
-    stop = threading.Event()
-    timeout = None if remote.exit_code() is not None else min(remote.final_timeout, 120)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        copying = pool.submit(remote.final_sync, stop, timeout)
-        while not copying.done():
-            if cancel_path.exists() and cancelled_at is None:
-                stop.set()
-            if time.monotonic() - last_write > 2:
-                atomic_json(record_path, record)
-                last_write = time.monotonic()
-            concurrent.futures.wait([copying], timeout=0.25)
-    try:
-        complete = copying.result()
-    except Exception as exc:  # never lose the run's outcome to the copy
-        remote.log(f"同步远程作业目录失败：{type(exc).__name__}: {exc}")
-        complete = False
+    never_started = (hasattr(remote, "transient_start_failed") and not remote.events
+                     and remote.transient_start_failed())
+    if never_started:
+        complete = True
+    else:
+        stop = threading.Event()
+        timeout = None if remote.exit_code() is not None else min(remote.final_timeout, 120)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            copying = pool.submit(remote.final_sync, stop, timeout)
+            while not copying.done():
+                if cancel_path.exists() and cancelled_at is None:
+                    stop.set()
+                if time.monotonic() - last_write > 2:
+                    atomic_json(record_path, record)
+                    last_write = time.monotonic()
+                concurrent.futures.wait([copying], timeout=0.25)
+        try:
+            complete = copying.result()
+        except Exception as exc:  # never lose the run's outcome to the copy
+            remote.log(f"同步远程作业目录失败：{type(exc).__name__}: {exc}")
+            complete = False
     if remote.summary is not None:
         record["worker_summary"] = remote.summary
     code = remote.exit_code()
@@ -280,6 +292,8 @@ def supervise_remote(remote, spec, env, spec_path, record_path, record, source=N
         record.update(status="cancelled" if cancelled_at and not record.get("error") else "failed",
                       exit_code=remote.process.returncode, finished_at=now(),
                       error=record.get("error") or (lost if not cancelled_at else None))
+        if never_started and not cancelled_at and not expired:
+            record["transient_launch_error"] = True
     else:
         record.update(status="cancelled" if cancelled_at else ("finished" if code == 0 else "failed"),
                       exit_code=code, finished_at=now())
@@ -393,6 +407,8 @@ def main(argv=None):
                           exit_code=process.returncode, finished_at=now())
         except LaunchRefused as exc:
             record.update(status="failed", error=str(exc), finished_at=now())
+            if exc.transient:
+                record["transient_launch_error"] = True
         except Exception as exc:
             record.update(status="failed", error=type(exc).__name__, finished_at=now())
         finally:

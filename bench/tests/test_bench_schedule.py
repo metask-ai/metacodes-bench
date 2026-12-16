@@ -962,6 +962,113 @@ class ProfileScheduleStateMachineTest(unittest.TestCase):
         self.assertEqual([req["tasks"] for _, req in self.runs.launched], [["cli-t1"]])
         self.assertEqual(self.pm.get(future_pid)["items"][0]["status"], "pending")
 
+    def test_auto_rerun_after_multi_stage_resume_catches_invalids_from_earlier_stages(self):
+        pid = self._seed_profile(["t1", "t2"], attempts=3)
+        rec = self.pm.get(pid)
+        rec["auto_rerun_invalid"] = True
+        self.pm.save(rec)
+
+        self.pm.advance()
+        run1 = self.pm.get(pid)["items"][0]["run"]
+        _write_trial(self.runs.jobs_dir / run1, "t1", "a1", reward=1.0)
+        _write_trial(self.runs.jobs_dir / run1, "t1", "a2", reward=0.0)
+
+        self.pm.pause()
+        self.runs.finish_run(run1, status="cancelled")
+        self.pm.advance()
+        self.assertEqual(self.pm.get(pid)["items"][0]["request"]["tasks"], ["t2"])
+        self.assertEqual(self.pm.get(pid)["items"][0]["resume_stages"], [{"tasks": ["t1"], "attempts": 1}])
+
+        self.pm.resume()
+        self.pm.advance()
+        run2, req2 = self.runs.launched[1]
+        self.assertEqual((req2["tasks"], req2["attempts"]), (["t2"], 3))
+        _write_trial(self.runs.jobs_dir / run2, "t2", "b1", reward=1.0)
+        _write_trial(self.runs.jobs_dir / run2, "t2", "b2", reward=0.0)
+        _write_trial(self.runs.jobs_dir / run2, "t2", "b3", reward=None, exception="EnvironmentStartError")
+        self.runs.finish_run(run2, status="finished")
+        self.pm.advance()
+
+        run3, req3 = self.runs.launched[2]
+        self.assertEqual((req3["tasks"], req3["attempts"]), (["t1"], 1))
+        _write_trial(self.runs.jobs_dir / run3, "t1", "c1", reward=1.0)
+        self.runs.finish_run(run3, status="finished")
+        self.pm.advance()
+
+        run4, req4 = self.runs.launched[3]
+        self.assertEqual((req4["tasks"], req4["attempts"]), (["t2"], 3))
+        self.assertEqual(self.pm.get(pid)["items"][0]["auto_rerun"], 1)
+        _write_trial(self.runs.jobs_dir / run4, "t2", "d1", reward=1.0)
+        _write_trial(self.runs.jobs_dir / run4, "t2", "d2", reward=1.0)
+        _write_trial(self.runs.jobs_dir / run4, "t2", "d3", reward=0.0)
+        self.runs.finish_run(run4, status="finished")
+        self.pm.advance()
+
+        done = self.pm.get(pid)
+        self.assertEqual(done["status"], "finished")
+        self.assertEqual(len(self.runs.launched), 4)
+
+    def test_pause_requeue_does_not_overcount_replaced_full_attempt_rerun(self):
+        pid = self._seed_profile(["t1", "t2"], attempts=3)
+        self.pm.advance()
+        run1 = self.pm.get(pid)["items"][0]["run"]
+        _write_trial(self.runs.jobs_dir / run1, "t1", "a1", reward=1.0)
+        _write_trial(self.runs.jobs_dir / run1, "t1", "a2", reward=0.0)
+        _write_trial(self.runs.jobs_dir / run1, "t1", "a3", reward=None, exception="EnvironmentStartError")
+        _write_trial(self.runs.jobs_dir / run1, "t2", "a1", reward=1.0)
+        _write_trial(self.runs.jobs_dir / run1, "t2", "a2", reward=1.0)
+        _write_trial(self.runs.jobs_dir / run1, "t2", "a3", reward=1.0)
+        self.runs.finish_run(run1, status="finished")
+        self.pm.advance()
+
+        self.pm.requeue_item(pid, 0, ["t1"], resume=True)
+        self.pm.advance()
+        run2, req2 = self.runs.launched[1]
+        self.assertEqual((req2["tasks"], req2["attempts"]), (["t1"], 3))
+        _write_trial(self.runs.jobs_dir / run2, "t1", "b1", reward=1.0)
+        _write_trial(self.runs.jobs_dir / run2, "t1", "b2", reward=None, exception="EnvironmentStartError")
+        _write_trial(self.runs.jobs_dir / run2, "t1", "b3", reward=None, exception="EnvironmentStartError")
+
+        self.pm.pause()
+        self.runs.finish_run(run2, status="cancelled")
+        self.pm.advance()
+        item = self.pm.get(pid)["items"][0]
+        self.assertEqual(item["status"], "pending")
+        self.assertEqual(item["request"]["tasks"], ["t1"])
+        self.assertEqual(item["request"]["attempts"], 2)
+
+    def test_transient_launch_error_requeues_until_unreachable_wait(self):
+        pid = self._seed_profile(["t1"])
+        self.pm.advance()
+        run1 = self.pm.get(pid)["items"][0]["run"]
+        self.runs._records[run1]["transient_launch_error"] = True
+        self.runs.finish_run(run1, status="failed", error="kex_exchange_identification: read: Connection reset by peer")
+
+        with patch.object(self.pm, "TRANSIENT_LAUNCH_BACKOFF", 60.0):
+            self.pm.advance()
+        requeued = self.pm.get(pid)
+        item = requeued["items"][0]
+        self.assertEqual(requeued["status"], "queued")
+        self.assertEqual(item["status"], "pending")
+        self.assertIsNone(item["run"])
+        self.assertEqual(item["previous_runs"], [run1])
+        self.assertIn("kex_exchange_identification", item["waiting"]["reason"])
+        self.assertEqual(len(self.runs.launched), 1)
+
+        requeued["items"][0]["waiting"]["retry_after"] = 0
+        self.pm.save(requeued)
+        self.pm.advance()
+        self.assertEqual(len(self.runs.launched), 2)
+        run2 = self.pm.get(pid)["items"][0]["run"]
+        self.runs._records[run2]["transient_launch_error"] = True
+        self.runs.finish_run(run2, status="failed", error="kex_exchange_identification: read: Connection reset by peer")
+        with patch.object(self.pm, "UNREACHABLE_WAIT", -1):
+            self.pm.advance()
+        failed = self.pm.get(pid)
+        self.assertEqual(failed["status"], "finished")
+        self.assertEqual(failed["items"][0]["status"], "failed")
+        self.assertIn("一直连不上", failed["items"][0]["error"])
+
     def test_empty_queue_schedule_transition_triggers_on_change(self):
         self.clock.set(_utc(2026, 6, 15, 21, 59))
         self.pm.set_schedule({

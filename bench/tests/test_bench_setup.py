@@ -1291,6 +1291,119 @@ class SshExecutorTest(SetupFixture):
         with self.assertRaisesRegex(ValueError, "连接执行机器 relay-4090"):
             executors.resolve_node(relay, timeout)
 
+    def test_transient_ssh_reset_is_retried_in_resolve_node_and_ship(self):
+        self.add_ssh_executor()
+        relay = executors.find(self.cfg(), "relay-4090")
+        kex_err = "kex_exchange_identification: read: Connection reset by peer"
+
+        calls = []
+
+        def flaky_resolve(argv, **_kwargs):
+            calls.append(argv)
+            if len(calls) < 3:
+                return subprocess.CompletedProcess(argv, 255, "", kex_err)
+            return subprocess.CompletedProcess(argv, 0, "/remote/bin/metacodes-bench\n", "")
+
+        with patch.object(executors, "_ssh_retry_sleep", lambda _attempt: None):
+            self.assertEqual(executors.resolve_node(relay, flaky_resolve), "/remote/bin/metacodes-bench")
+        self.assertEqual(len(calls), 3)
+
+        src = self.root / "ship-src"
+        src.mkdir()
+        (src / "a.txt").write_text("ok", encoding="utf-8")
+
+        check_calls = []
+
+        def flaky_check(argv, **_kwargs):
+            check_calls.append(argv)
+            if len(check_calls) == 1:
+                return subprocess.CompletedProcess(argv, 255, b"", kex_err.encode())
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+        def forbid_popen(*_args, **_kwargs):
+            raise AssertionError("should not upload on cached marker hit")
+
+        with patch.object(executors, "_ssh_retry_sleep", lambda _attempt: None):
+            self.assertFalse(executors.ship(relay, src, ["a.txt"], ".metacodes-bench/bundles/x",
+                                            log=lambda _t: None, runner=flaky_check, popen=forbid_popen))
+        self.assertEqual(len(check_calls), 2)
+
+        def always_reset_check(argv, **_kwargs):
+            return subprocess.CompletedProcess(argv, 255, b"", kex_err.encode())
+
+        with patch.object(executors, "_ssh_retry_sleep", lambda _attempt: None):
+            with self.assertRaisesRegex(ValueError, "退出码 255.*kex_exchange_identification"):
+                executors.ship(relay, src, ["a.txt"], ".metacodes-bench/bundles/x",
+                               log=lambda _t: None, runner=always_reset_check, popen=forbid_popen)
+
+        upload_attempts = []
+
+        class FlakyPopen:
+            def __init__(self, argv, **_kwargs):
+                upload_attempts.append(argv)
+                self._fail = len(upload_attempts) < 2
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(kex_err.encode() if self._fail else b"")
+
+            def wait(self):
+                return 255 if self._fail else 0
+
+        with patch.object(executors, "_ssh_retry_sleep", lambda _attempt: None):
+            self.assertTrue(executors.ship(relay, src, ["a.txt"], ".metacodes-bench/runs/r",
+                                           log=lambda _t: None, popen=FlakyPopen, force=True))
+        self.assertEqual(len(upload_attempts), 2)
+
+    def test_worker_prepare_wraps_upload_run_error_as_transient_launch_refused(self):
+        self.add_ssh_executor()
+        relay = executors.find(self.cfg(), "relay-4090")
+        spec = {
+            "name": "r1",
+            "model": "tokenjoy/test-model",
+            "key_env": "METASK_API_KEY",
+            "executor": relay.spec(),
+            "jobs_dir": str(self.root / "jobs"),
+        }
+        fake_source = types.SimpleNamespace(current=lambda: "k", status=lambda: {"kind": "key"})
+        with patch.object(worker, "route_problem", return_value=None), \
+                patch.object(worker.credentials, "for_run", return_value=(fake_source, None)), \
+                patch.object(worker, "upstream_for", return_value=None), \
+                patch.object(worker, "auth_for", return_value=None), \
+                patch.object(executors.RemoteRun, "stage", return_value=None), \
+                patch.object(executors.RemoteRun, "remote_spec", return_value={"name": "r1"}), \
+                patch.object(executors.RemoteRun, "upload_run",
+                             side_effect=ValueError("复制到 relay-4090:.metacodes-bench/runs/r1 失败：kex_exchange_identification: read: Connection reset by peer")):
+            with self.assertRaises(worker.LaunchRefused) as ctx:
+                worker.prepare(spec, {})
+        self.assertIn("kex_exchange_identification", str(ctx.exception))
+        self.assertTrue(ctx.exception.transient)
+
+    def test_remote_run_retries_pre_auth_ssh_reset_on_start_without_attaching(self):
+        self.add_ssh_executor()
+        relay = executors.find(self.cfg(), "relay-4090")
+        run = executors.RemoteRun({"name": "r-start", "executor": relay.spec(), "jobs_dir": str(self.root / "jobs")},
+                                  log=lambda _t: None)
+        run.remote_spec_path = ".metacodes-bench/runs/r-start/spec.json"
+        run.action = "run"
+        run.process = types.SimpleNamespace(poll=lambda: 255, returncode=255)
+        run.stderr_tail = "kex_exchange_identification: read: Connection reset by peer"
+
+        spawns = []
+
+        def fake_spawn(secret_env, spec_path, cred):
+            spawns.append((secret_env, spec_path, cred))
+            run.action = "run"
+            run.process = types.SimpleNamespace(poll=lambda: 255, returncode=255)
+            run.stderr_tail = "kex_exchange_identification: read: Connection reset by peer"
+
+        with patch.object(executors, "_ssh_retry_sleep", lambda _attempt: None), \
+                patch.object(run, "spawn", side_effect=fake_spawn):
+            for _ in range(len(executors.SSH_RETRY_DELAYS)):
+                self.assertTrue(run.retry_transient_start({"K": "V"}, lambda: "tok"))
+            self.assertFalse(run.retry_transient_start({"K": "V"}, lambda: "tok"))
+            self.assertEqual(len(spawns), len(executors.SSH_RETRY_DELAYS))
+            self.assertTrue(run.transient_start_failed())
+            self.assertFalse(run.reconnect(lambda: "tok", None))
+
     def test_a_node_on_the_path_runs_with_the_configured_python(self):
         calls = self.root / "python-calls.log"
         python = self.remote_home / "opt/bench/bin/python3.12"
