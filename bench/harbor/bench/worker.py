@@ -258,8 +258,8 @@ def supervise_remote(remote, spec, env, spec_path, record_path, record, source=N
     if remote.reconnects:
         record["reconnects"] = remote.reconnects
     stamp_credential(record, source)
-    never_started = (hasattr(remote, "transient_start_failed") and not remote.events
-                     and remote.transient_start_failed())
+    never_started = (hasattr(remote, "transient_start_failed") and not getattr(remote, "driver_seen", bool(remote.events))
+                     and (remote.transient_start_failed() or getattr(remote, "start_never_ran", False)))
     if never_started:
         complete = True
     else:
@@ -289,6 +289,8 @@ def supervise_remote(remote, spec, env, spec_path, record_path, record, source=N
         elif remote.tunnel_port is not None and not remote.events and remote.process.returncode == 255:
             lost += (f"（会话带有 ssh -R 127.0.0.1:{remote.tunnel_port} 反向转发；"
                      "若该端口在执行机器上已被占用，重新启动评测会换一个端口）")
+        if never_started and not cancelled_at and not expired:
+            lost = f"与执行机器 {remote.executor.name} 建立 SSH 会话失败，远程驱动未启动"
         record.update(status="cancelled" if cancelled_at and not record.get("error") else "failed",
                       exit_code=remote.process.returncode, finished_at=now(),
                       error=record.get("error") or (lost if not cancelled_at else None))
