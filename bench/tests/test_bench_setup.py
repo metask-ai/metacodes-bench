@@ -1404,6 +1404,70 @@ class SshExecutorTest(SetupFixture):
             self.assertTrue(run.transient_start_failed())
             self.assertFalse(run.reconnect(lambda: "tok", None))
 
+    def test_remote_run_retries_start_when_connection_closed_and_attach_exits_3(self):
+        self.add_ssh_executor()
+        relay = executors.find(self.cfg(), "relay-4090")
+        run = executors.RemoteRun({"name": "r-closed", "executor": relay.spec(), "jobs_dir": str(self.root / "jobs")},
+                                  log=lambda _t: None)
+        run.remote_spec_path = ".metacodes-bench/runs/r-closed/spec.json"
+        run.action = "run"
+        run.process = types.SimpleNamespace(poll=lambda: 255, returncode=255)
+        run.stderr_tail = "Connection closed by 58.211.6.133 port 107"
+
+        self.assertFalse(run.transient_start_failed())
+        attach_calls = []
+
+        def fake_open_session(action, first, cred):
+            attach_calls.append(action)
+            run.action = action
+            run.process = types.SimpleNamespace(poll=lambda: 3, returncode=3)
+            run.read_events(types.SimpleNamespace(
+                stdout=[json.dumps({"event": "error", "message": "驱动进程已经不在了"}) + "\n"]
+            ), action)
+
+        spawns = []
+
+        def fake_spawn(secret_env, spec_path, cred):
+            spawns.append((secret_env, spec_path, cred))
+            run.action = "run"
+            run.process = types.SimpleNamespace(poll=lambda: None, returncode=None)
+
+        with patch.object(executors, "_ssh_retry_sleep", lambda _attempt: None), \
+                patch.object(run, "open_session", side_effect=fake_open_session), \
+                patch.object(run, "spawn", side_effect=fake_spawn):
+            for expected in range(1, len(executors.SSH_RETRY_DELAYS) + 1):
+                self.assertTrue(run.reconnect(lambda: "tok", None))
+                self.assertTrue(run.start_ssh_dropped)
+                self.assertFalse(run.driver_seen)
+                self.assertTrue(run.transient_start_failed())
+                self.assertTrue(run.retry_transient_start({"K": "V"}, lambda: "tok"))
+                self.assertEqual(len(spawns), expected)
+                self.assertEqual(run.events, [])
+                self.assertEqual(run.reconnects, 0)
+                self.assertIsNone(run.lost_at)
+                run.action = "run"
+                run.process = types.SimpleNamespace(poll=lambda: 255, returncode=255)
+            self.assertTrue(run.reconnect(lambda: "tok", None))
+            self.assertEqual(len(attach_calls), len(executors.SSH_RETRY_DELAYS) + 1)
+            self.assertFalse(run.retry_transient_start({"K": "V"}, lambda: "tok"))
+            self.assertTrue(run.start_never_ran)
+            self.assertFalse(run.reconnect(lambda: "tok", None))
+
+    def test_remote_run_does_not_retry_start_when_driver_was_already_seen(self):
+        self.add_ssh_executor()
+        relay = executors.find(self.cfg(), "relay-4090")
+        run = executors.RemoteRun({"name": "r-seen", "executor": relay.spec(), "jobs_dir": str(self.root / "jobs")},
+                                  log=lambda _t: None)
+        run.remote_spec_path = ".metacodes-bench/runs/r-seen/spec.json"
+        run.action = "run"
+        run.process = types.SimpleNamespace(poll=lambda: 255, returncode=255)
+        run.read_events(types.SimpleNamespace(stdout=[json.dumps({"event": "started"}) + "\n"]), "run")
+        self.assertTrue(run.driver_seen)
+        run.action = "attach"
+        run.start_ssh_dropped = True
+        run.process = types.SimpleNamespace(poll=lambda: 3, returncode=3)
+        self.assertFalse(run.transient_start_failed())
+
     def test_a_node_on_the_path_runs_with_the_configured_python(self):
         calls = self.root / "python-calls.log"
         python = self.remote_home / "opt/bench/bin/python3.12"

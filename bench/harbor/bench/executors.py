@@ -1642,6 +1642,10 @@ class RemoteRun:
         self.remote_spec_path = None
         self.stderr_relay = None
         self.stderr_tail = ""
+        self.event_reader = None
+        self.driver_seen = False
+        self.start_ssh_dropped = False
+        self.start_never_ran = False
         self.start_retries = 0
         self.concurrency = None
         self.live_concurrency = None
@@ -1841,6 +1845,8 @@ class RemoteRun:
         for process in self.retired:
             if process.poll() is None:
                 process.kill()
+        if self.event_reader is not None:
+            self.event_reader.join(5)
         if self.stderr_relay is not None:
             self.stderr_relay.join(5)
         if self.proxy is not None:
@@ -1890,18 +1896,36 @@ class RemoteRun:
         return forward_refused(self.process.returncode, self.stderr_tail)
 
     def transient_start_failed(self) -> bool:
-        if (self.action != "run" or self.events or self.dropped or self.process is None
-                or self.process.poll() != 255):
+        if self.driver_seen or self.dropped or self.process is None:
             return False
-        if self.stderr_relay is not None:
-            self.stderr_relay.join(10)
-        return bool(SSH_BEFORE_AUTH.search(self.stderr_tail or ""))
+        code = self.process.poll()
+        if code is None:
+            return False
+        if self.event_reader is not None:
+            self.event_reader.join(5)
+        if self.driver_seen:
+            return False
+        if self.action == "run" and code == 255:
+            if self.stderr_relay is not None:
+                self.stderr_relay.join(10)
+            return bool(SSH_BEFORE_AUTH.search(self.stderr_tail or ""))
+        if self.action == "attach" and self.start_ssh_dropped and code == 3:
+            return True
+        return False
 
     def retry_transient_start(self, secret_env: Dict[str, str], credential: Callable[[], Optional[str]]) -> bool:
-        if self.start_retries >= len(SSH_RETRY_DELAYS) or not self.transient_start_failed():
+        if not self.transient_start_failed():
+            return False
+        if self.start_retries >= len(SSH_RETRY_DELAYS):
+            self.start_never_ran = True
             return False
         _ssh_retry_sleep(self.start_retries)
         self.start_retries += 1
+        self.events.clear()
+        self.lost_at = None
+        self.next_attach = 0.0
+        self.reconnects = 0
+        self.start_ssh_dropped = False
         self.log(f"与执行机器 {self.executor.name} 建立 SSH 会话被重置，重试启动（第 {self.start_retries + 1} 次）")
         self.spawn(secret_env, self.remote_spec_path, credential())
         return True
@@ -1955,7 +1979,8 @@ class RemoteRun:
                 self.process.stdin.flush()
             except (BrokenPipeError, OSError):
                 pass
-        threading.Thread(target=self.read_events, args=(self.process,), daemon=True).start()
+        self.event_reader = threading.Thread(target=self.read_events, args=(self.process, action), daemon=True)
+        self.event_reader.start()
         self.stderr_relay = threading.Thread(target=self.relay_stderr, args=(self.process,), daemon=True)
         self.stderr_relay.start()
 
@@ -1969,11 +1994,15 @@ class RemoteRun:
         session lost before its first event, or ended here because it went
         silent (drop), is attached too: its start request may have reached
         the node."""
-        if self.exit_code() is not None or self.error_message():
+        if self.exit_code() is not None or self.error_message() or self.start_never_ran:
             return False
         if (self.action == "run" and not self.events and not self.dropped
                 and (self.process.returncode != 255 or self.forward_was_refused() or self.transient_start_failed())):
             return False
+        if self.action == "attach" and self.process.returncode == 75:
+            self.driver_seen = True
+        if self.action == "run" and not self.driver_seen and not self.dropped and self.process.returncode == 255:
+            self.start_ssh_dropped = True
         now_s = time.monotonic()
         if cancelled_at is not None and now_s - cancelled_at > 60:
             return False
@@ -2024,7 +2053,8 @@ class RemoteRun:
         return (f"与执行机器 {self.executor.name} 的连接中断，{self.reconnect_window / 60:g} 分钟内没能重新连上；"
                 "执行机器上的 Harbor 已按同样的时限停止")
 
-    def read_events(self, process) -> None:
+    def read_events(self, process, action: Optional[str] = None) -> None:
+        session_action = action or self.action
         for line in process.stdout:
             try:
                 event = json.loads(line)
@@ -2036,6 +2066,8 @@ class RemoteRun:
                     continue
                 if event.get("event") == "heartbeat" and isinstance(event.get("concurrency"), dict):
                     self.live_concurrency = event["concurrency"]
+                if session_action == "run" or event.get("event") != "error" or event.get("stopped"):
+                    self.driver_seen = True
                 self.events.append(event)
                 self.last_event = time.monotonic()
                 if self.lost_at is not None and process is self.process:
