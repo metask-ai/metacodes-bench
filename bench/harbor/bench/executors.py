@@ -854,8 +854,8 @@ def resolve_node(executor: SshExecutor, runner=subprocess.run) -> str:
     script = (node_prelude(executor) + '[ -n "$n" ] || exit 127; '
               'readlink -f "$n" 2>/dev/null || printf "%s\\n" "$n"')
     try:
-        done = runner(shell_argv(executor, script), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                      timeout=60)
+        done = _run_ssh_with_retry(runner, shell_argv(executor, script), stdin=subprocess.DEVNULL,
+                                   capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"连接执行机器 {executor.name} 查找 Bench 节点失败：{exc}") from None
     if done.returncode == 127:
@@ -977,7 +977,7 @@ def probe(executor: Executor, runner=subprocess.run, timeout=25) -> Dict:
     if isinstance(executor, SshExecutor) and not shutil.which("ssh"):
         return {"error": "nossh"}
     try:
-        done = runner(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        done = _run_ssh_with_retry(runner, argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"error": "timeout"}
     except OSError as exc:
@@ -1001,7 +1001,34 @@ def probe(executor: Executor, runner=subprocess.run, timeout=25) -> Dict:
 
 
 UNREACHABLE = re.compile(r"connect to host|Connection (timed out|refused|reset|closed)|Could not resolve hostname|"
-                         r"Network is unreachable|No route to host|Operation timed out|kex_exchange_identification")
+                         r"Network is unreachable|No route to host|Operation timed out|kex_exchange_identification|"
+                         r"banner exchange|timed out after")
+SSH_RETRY_DELAYS = (0.3, 0.7, 1.5, 3.0)
+SSH_HANDSHAKE_RETRY = re.compile(r"kex_exchange_identification|banner exchange|Connection (reset|closed)|"
+                                 r"Broken pipe|Connection timed out|Operation timed out")
+SSH_BEFORE_AUTH = re.compile(r"kex_exchange_identification|banner exchange")
+
+
+def is_transient_ssh_failure(returncode: Optional[int], stderr: str) -> bool:
+    return returncode == 255 and bool(SSH_HANDSHAKE_RETRY.search(stderr or ""))
+
+
+def is_unreachable_ssh_message(text: str) -> bool:
+    return bool(UNREACHABLE.search(text or ""))
+
+
+def _ssh_retry_sleep(attempt: int) -> None:
+    delay = SSH_RETRY_DELAYS[attempt]
+    time.sleep(delay * (0.5 + secrets.randbelow(1001) / 1000.0))
+
+
+def _run_ssh_with_retry(runner, argv: List[str], **kwargs):
+    for attempt in range(len(SSH_RETRY_DELAYS) + 1):
+        done = runner(argv, **kwargs)
+        stderr = done.stderr.decode(errors="replace") if isinstance(done.stderr, (bytes, bytearray)) else (done.stderr or "")
+        if not is_transient_ssh_failure(done.returncode, stderr) or attempt == len(SSH_RETRY_DELAYS):
+            return done
+        _ssh_retry_sleep(attempt)
 
 
 def unreachable(facts: Dict) -> bool:
@@ -1130,33 +1157,54 @@ def ship(executor: SshExecutor, root: Path, names: List[str], destination: str, 
     if not force:
         check = ssh_argv(executor, ["test", "-f", marker])
         log("$ " + display(check))
-        if runner(check, stdin=subprocess.DEVNULL, capture_output=True).returncode == 0:
+        try:
+            checked = _run_ssh_with_retry(runner, check, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError(f"连接执行机器 {executor.name} 检查 {destination} 失败：{exc}") from None
+        if checked.returncode == 0:
             return False
-    temporary = destination + ".tmp-" + uuid.uuid4().hex[:8]
-    q = shlex.quote
-    script = (f"set -e; mkdir -p {q(temporary)}; tar -xf - -C {q(temporary)}; touch {q(temporary)}/.complete; "
-              f"rm -rf {q(destination)}; mv {q(temporary)} {q(destination)}")
-    argv = ssh_argv(executor, ["sh", "-c", script])
-    log(f"$ {display(argv)}  < tar({len(names) + len(generated)} 个文件)")
-    process = popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    try:
-        with tarfile.open(fileobj=process.stdin, mode="w|", format=tarfile.PAX_FORMAT) as archive:
-            for name in names:
-                path = Path(root) / name
-                info = archive.gettarinfo(str(path), arcname=name)
-                info.uid = info.gid = 0
-                info.uname = info.gname = ""
-                with path.open("rb") as source:
-                    archive.addfile(info, source)
-            for name, content in generated:
-                info = tarfile.TarInfo(name)
-                info.size, info.mode = len(content), 0o755
-                archive.addfile(info, io.BytesIO(content))
-        process.stdin.close()
-    except BrokenPipeError:
-        pass
-    stderr = process.stderr.read().decode(errors="replace") if process.stderr else ""
-    if process.wait() != 0:
+        if checked.returncode == 255:
+            err = checked.stderr.decode(errors="replace") if isinstance(checked.stderr, (bytes, bytearray)) else (checked.stderr or "")
+            raise ValueError(f"连接执行机器 {executor.name} 检查 {destination} 失败（退出码 255）：{err.strip()[-300:]}")
+    for attempt in range(len(SSH_RETRY_DELAYS) + 1):
+        temporary = destination + ".tmp-" + uuid.uuid4().hex[:8]
+        q = shlex.quote
+        script = (f"set -e; mkdir -p {q(temporary)}; tar -xf - -C {q(temporary)}; touch {q(temporary)}/.complete; "
+                  f"rm -rf {q(destination)}; mv {q(temporary)} {q(destination)}")
+        argv = ssh_argv(executor, ["sh", "-c", script])
+        if attempt == 0:
+            log(f"$ {display(argv)}  < tar({len(names) + len(generated)} 个文件)")
+        process = popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            with tarfile.open(fileobj=process.stdin, mode="w|", format=tarfile.PAX_FORMAT) as archive:
+                for name in names:
+                    path = Path(root) / name
+                    info = archive.gettarinfo(str(path), arcname=name)
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = ""
+                    with path.open("rb") as source:
+                        archive.addfile(info, source)
+                for name, content in generated:
+                    info = tarfile.TarInfo(name)
+                    info.size, info.mode = len(content), 0o755
+                    archive.addfile(info, io.BytesIO(content))
+            process.stdin.close()
+        except (BrokenPipeError, OSError):
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+        if process.stderr:
+            stderr = process.stderr.read().decode(errors="replace")
+            process.stderr.close()
+        else:
+            stderr = ""
+        code = process.wait()
+        if code == 0:
+            return True
+        if is_transient_ssh_failure(code, stderr) and attempt < len(SSH_RETRY_DELAYS):
+            _ssh_retry_sleep(attempt)
+            continue
         raise ValueError(f"复制到 {executor.name}:{destination} 失败：{stderr.strip()[-300:]}")
     return True
 
@@ -1594,6 +1642,7 @@ class RemoteRun:
         self.remote_spec_path = None
         self.stderr_relay = None
         self.stderr_tail = ""
+        self.start_retries = 0
         self.concurrency = None
         self.live_concurrency = None
 
@@ -1641,8 +1690,8 @@ class RemoteRun:
             return gateway_overlay(overlay, self.gateway, self.gateway_services(local))
         if "apt" in mirrors and APT_PROXY_SETTING not in left_out:
             try:
-                answered = self.runner(shell_argv(self.executor, apt_cache_probe(self.executor, 3)),
-                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode == 0
+                answered = _run_ssh_with_retry(self.runner, shell_argv(self.executor, apt_cache_probe(self.executor, 3)),
+                                               stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode == 0
             except (OSError, subprocess.TimeoutExpired):
                 answered = False
             if not answered:
@@ -1664,8 +1713,8 @@ class RemoteRun:
             self.log(f"缓存网关：{len(owned)} 个任务自己设置了网络（如 {owned[0]}），本次运行不经网关，任务容器直接出网")
             return None
         try:
-            done = self.runner(shell_argv(self.executor, gateway_probe(self.executor, 3)),
-                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            done = _run_ssh_with_retry(self.runner, shell_argv(self.executor, gateway_probe(self.executor, 3)),
+                                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired):
             done = None
         route = gateway_route(done.stdout or "") if done is not None and done.returncode == 0 else None
@@ -1700,8 +1749,8 @@ class RemoteRun:
         url = self.executor.download_cache_url
         setup = f"运行 metacodes-bench setup --executor {self.executor.name} "
         try:
-            done = self.runner(shell_argv(self.executor, download_cache_probe(self.executor, 3)),
-                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            done = _run_ssh_with_retry(self.runner, shell_argv(self.executor, download_cache_probe(self.executor, 3)),
+                                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired):
             done = None
         if done is None or done.returncode != 0:
@@ -1840,6 +1889,23 @@ class RemoteRun:
             self.stderr_relay.join(10)
         return forward_refused(self.process.returncode, self.stderr_tail)
 
+    def transient_start_failed(self) -> bool:
+        if (self.action != "run" or self.events or self.dropped or self.process is None
+                or self.process.poll() != 255):
+            return False
+        if self.stderr_relay is not None:
+            self.stderr_relay.join(10)
+        return bool(SSH_BEFORE_AUTH.search(self.stderr_tail or ""))
+
+    def retry_transient_start(self, secret_env: Dict[str, str], credential: Callable[[], Optional[str]]) -> bool:
+        if self.start_retries >= len(SSH_RETRY_DELAYS) or not self.transient_start_failed():
+            return False
+        _ssh_retry_sleep(self.start_retries)
+        self.start_retries += 1
+        self.log(f"与执行机器 {self.executor.name} 建立 SSH 会话被重置，重试启动（第 {self.start_retries + 1} 次）")
+        self.spawn(secret_env, self.remote_spec_path, credential())
+        return True
+
     def relay_stderr(self, process) -> None:
         if process.stderr is None:
             return
@@ -1884,8 +1950,11 @@ class RemoteRun:
                 first = {**first, "credential": credential}
             if judge_credential:
                 first = {**first, "judge_credential": self.pending_judge_credential or judge_credential}
-            self.process.stdin.write((json.dumps(first) + "\n").encode())
-            self.process.stdin.flush()
+            try:
+                self.process.stdin.write((json.dumps(first) + "\n").encode())
+                self.process.stdin.flush()
+            except (BrokenPipeError, OSError):
+                pass
         threading.Thread(target=self.read_events, args=(self.process,), daemon=True).start()
         self.stderr_relay = threading.Thread(target=self.relay_stderr, args=(self.process,), daemon=True)
         self.stderr_relay.start()
@@ -1903,7 +1972,7 @@ class RemoteRun:
         if self.exit_code() is not None or self.error_message():
             return False
         if (self.action == "run" and not self.events and not self.dropped
-                and (self.process.returncode != 255 or self.forward_was_refused())):
+                and (self.process.returncode != 255 or self.forward_was_refused() or self.transient_start_failed())):
             return False
         now_s = time.monotonic()
         if cancelled_at is not None and now_s - cancelled_at > 60:

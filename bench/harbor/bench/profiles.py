@@ -37,7 +37,7 @@ from bench.harbor import live_concurrency, suites
 from bench.harbor.command import (ADVANCED_FEATURES, DEFAULT_EXECUTABLE, bundle_version, check_bundle, checked_executable,
                                     checked_harness, default_settings, harness_view, resolve_executable)
 from bench.harbor.store.ingest import PROFILES_DIR
-from bench.harbor.bench import builds, data, executors, schedule, setup
+from bench.harbor.bench import builds, data, executors, results, schedule, setup
 from bench.harbor.bench.runner import (ACTIVE, DEFAULT_CONCURRENCY, DEFAULT_FEATURES, ExecutorUnreachable, atomic_json,
                                               chosen_features, now, settings)
 
@@ -313,6 +313,7 @@ class ProfileManager:
 
     # How long a dataset waits for an SSH executor that does not answer.
     UNREACHABLE_WAIT = 1800
+    TRANSIENT_LAUNCH_BACKOFF = 15.0
 
     def __init__(self, runs, clock=None, on_change=None):
         self.runs = runs
@@ -830,6 +831,7 @@ class ProfileManager:
                 for item in items:
                     if item["status"] == "pending":
                         item.pop("waiting", None)
+                        item.pop("transient_retry_since", None)
                         item.pop("start_at", None)
                         item.pop("resume_stages", None)
                         item.update(status="skipped", finished_at=now())
@@ -885,6 +887,7 @@ class ProfileManager:
             if item["status"] != "pending":
                 raise ValueError("这个评测集已经不在等待了")
             item.pop("waiting", None)
+            item.pop("transient_retry_since", None)
             item.pop("start_at", None)
             item.pop("resume_stages", None)
             item.update(status="skipped", finished_at=now())
@@ -998,7 +1001,7 @@ class ProfileManager:
             else:
                 item.pop("previous_runs", None)
             item.pop("resumed_runs", None)
-        for key in ("waiting", "auto_rerun", "auto_rerun_error", "auto_rerun_skipped", "cancel_requested", "pause_requested", "start_at",
+        for key in ("waiting", "transient_retry_since", "auto_rerun", "auto_rerun_error", "auto_rerun_skipped", "cancel_requested", "pause_requested", "start_at",
                     "resume_stages", "concurrency", "pinned_concurrency"):
             item.pop(key, None)
         request = {key: value for key, value in item["request"].items() if key != "concurrency"}
@@ -1067,11 +1070,32 @@ class ProfileManager:
             return
         run_name = item["run"]
         try:
-            tasks = self.invalid_tasks(run_name)
+            tasks = list(self.invalid_tasks(run_name))
         except Exception as exc:
             item["auto_rerun_error"] = f"读取结果失败，没有自动重跑无效的题：{exc}"
             return
         skipped = self.deterministic_invalid_causes(run_name)
+        if item.get("resumed_runs"):
+            try:
+                merged = self._merge_item_task_states(item)
+            except Exception as exc:
+                item["auto_rerun_error"] = f"读取结果失败，没有自动重跑无效的题：{exc}"
+                return
+            seen = set(tasks)
+            for task, state in sorted(merged.items()):
+                if state["invalid"] > 0 and state["retryable_invalid"] > 0 and task not in seen:
+                    tasks.append(task)
+                    seen.add(task)
+            ordered = [task for task in item.get("tasks") or [] if task in seen]
+            ordered += [task for task in tasks if task not in ordered]
+            tasks = ordered
+            merged_skipped: Dict[str, int] = {}
+            for state in merged.values():
+                if state["invalid"] > 0 and state["retryable_invalid"] == 0:
+                    code = state["deterministic_code"] or "deterministic"
+                    merged_skipped[code] = merged_skipped.get(code, 0) + 1
+            if merged_skipped:
+                skipped = dict(sorted(merged_skipped.items()))
         if tasks:
             self.prepare_requeue(record, item, tasks, resume=True)
             item["auto_rerun"] = next_round
@@ -1089,23 +1113,93 @@ class ProfileManager:
         with self.lock:
             self._advance(stop=stop)
 
-    def _run_valid_counts(self, name: str) -> Dict[str, int]:
-        receipt = data.read_json(self.runs.records / (name + ".json")) or {}
+    def _run_task_states(self, name: str, receipt: Dict[str, Any], stopped: bool) -> Dict[str, Dict[str, Any]]:
         if receipt.get("result_owner"):
             groups = (receipt.get("worker_summary") or {}).get("tasks") or {}
-            return {task: int(summary.get("valid", 0)) for task, summary in groups.items() if isinstance(summary, dict)}
+            states: Dict[str, Dict[str, Any]] = {}
+            for task, raw in groups.items():
+                if not isinstance(raw, dict):
+                    continue
+                summary = results.stopped_summary(raw) if stopped else raw
+                counts = summary.get("counts") or {}
+                valid = int(summary.get("valid", 0))
+                invalid = int(counts.get("invalid", 0))
+                trials = int(summary.get("trials", valid + invalid))
+                retryable = invalid if summary.get("retryable_invalid") is None else int(summary.get("retryable_invalid") or 0)
+                deterministic_code = None
+                if invalid > 0 and retryable == 0:
+                    details = summary.get("invalid_cause_details") or {}
+                    deterministic_code = next(iter(sorted(details, key=lambda k: (-details[k], k))), "deterministic")
+                states[task] = {
+                    "valid": valid,
+                    "trials": trials,
+                    "invalid": invalid,
+                    "retryable_invalid": retryable,
+                    "deterministic_code": deterministic_code,
+                }
+            return states
         job_dir = self.runs.jobs_dir / name
         if not job_dir.is_dir():
             return {}
-        counts: Dict[str, int] = {}
+        by_task: Dict[str, List[Dict[str, Any]]] = {}
         for row in data.job_view(job_dir)["rows"]:
             task = row.get("task")
-            if not task:
-                continue
-            counts.setdefault(task, 0)
-            if row.get("status") not in ("running", "invalid"):
-                counts[task] += 1
-        return counts
+            if task:
+                by_task.setdefault(task, []).append(row)
+        states = {}
+        for task, rows in by_task.items():
+            valid = sum(1 for row in rows if row.get("status") in data.VALID)
+            invalid_rows = [row for row in rows
+                            if row.get("status") == "invalid" or (stopped and row.get("status") == "running")]
+            invalid = len(invalid_rows)
+            retryable = sum(1 for row in invalid_rows
+                            if row.get("status") == "running" or data.cause_retryable(row.get("cause")))
+            deterministic_code = None
+            if invalid > 0 and retryable == 0:
+                deterministic_code = data.cause_code("invalid", invalid_rows[0].get("cause")) or "deterministic"
+            states[task] = {
+                "valid": valid,
+                "trials": len(rows),
+                "invalid": invalid,
+                "retryable_invalid": retryable,
+                "deterministic_code": deterministic_code,
+            }
+        return states
+
+    def _merge_item_task_states(self, item: Dict[str, Any],
+                                per_run_states: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None) -> Dict[str, Dict[str, Any]]:
+        names = current_runs(item)
+        resumed = set(item.get("resumed_runs") or ())
+        target_attempts = int(item.get("attempts") or 1)
+        statuses = item.get("run_statuses") or {}
+        merged: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+        for index, name in enumerate(names):
+            is_last = index == len(names) - 1 and name == item.get("run")
+            receipt = data.read_json(self.runs.records / (name + ".json")) or {}
+            recorded = item.get("status") if is_last else statuses.get(name)
+            stopped = (recorded in ("cancelled", "interrupted", "failed", "skipped")
+                       or receipt.get("status") in ("cancelled", "interrupted", "failed")
+                       or (not recorded and name in resumed))
+            per_task = self._run_task_states(name, receipt, stopped)
+            if per_run_states is not None:
+                per_run_states[name] = per_task
+            for task, cur in per_task.items():
+                all_invalid = cur["trials"] > 0 and cur["invalid"] == cur["trials"]
+                if task in merged and stopped and all_invalid:
+                    continue
+                if task in merged:
+                    prev_name, prev = merged[task]
+                    if prev_name in resumed and prev["valid"] > 0 and cur["trials"] < target_attempts:
+                        merged[task] = (name, {
+                            "valid": prev["valid"] + cur["valid"],
+                            "trials": prev["valid"] + cur["trials"],
+                            "invalid": cur["invalid"],
+                            "retryable_invalid": cur["retryable_invalid"],
+                            "deterministic_code": cur["deterministic_code"],
+                        })
+                        continue
+                merged[task] = (name, cur)
+        return {task: state for task, (_, state) in merged.items()}
 
     def _requeue_paused_item(self, item: Dict[str, Any]) -> bool:
         if not isinstance(item.get("request"), dict):
@@ -1121,17 +1215,16 @@ class ProfileManager:
         for task in item_request_tasks(item):
             if task not in target_tasks:
                 target_tasks.append(task)
+        per_run: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        merged = self._merge_item_task_states(item, per_run_states=per_run)
         kept_runs: List[str] = []
         dropped_runs: List[str] = []
-        completed: Dict[str, int] = {}
         for name in current_runs(item):
-            per_task = self._run_valid_counts(name)
-            if any(count > 0 for count in per_task.values()):
+            if any(state["valid"] > 0 for state in (per_run.get(name) or {}).values()):
                 kept_runs.append(name)
-                for task, count in per_task.items():
-                    completed[task] = completed.get(task, 0) + count
             else:
                 dropped_runs.append(name)
+        completed = {task: state["valid"] for task, state in merged.items()}
         stages = plan_deficit_stages(target_tasks, completed, attempts)
         if not stages:
             item.pop("pause_requested", None)
@@ -1148,7 +1241,7 @@ class ProfileManager:
                 if name not in previous:
                     previous.append(name)
             item["previous_runs"] = previous
-        for key in ("waiting", "pause_requested", "cancel_requested", "resume_stages", "concurrency", "pinned_concurrency"):
+        for key in ("waiting", "transient_retry_since", "pause_requested", "cancel_requested", "resume_stages", "concurrency", "pinned_concurrency"):
             item.pop(key, None)
         request = {key: value for key, value in item["request"].items() if key != "concurrency"}
         request["tasks"] = stages[0]["tasks"]
@@ -1263,6 +1356,40 @@ class ProfileManager:
                            finished_at=(run or {}).get("finished_at") or now())
             if isinstance(current.get("run"), str) and current["run"]:
                 current.setdefault("run_statuses", {})[current["run"]] = current["status"]
+            if (current["status"] == "failed" and (run or {}).get("transient_launch_error")
+                    and not record.get("cancel_requested") and not current.get("cancel_requested")
+                    and isinstance(current.get("request"), dict)):
+                now_ts = time.time()
+                paused = bool(current.pop("pause_requested", None))
+                since = current.get("transient_retry_since")
+                if since is None:
+                    since = now_ts
+                reason = (run or {}).get("error") or "SSH 连接中断"
+                if paused or now_ts - since <= self.UNREACHABLE_WAIT:
+                    failed_name = current.get("run")
+                    if isinstance(failed_name, str) and failed_name:
+                        previous = list(current.get("previous_runs") or [])
+                        if failed_name not in previous:
+                            previous.append(failed_name)
+                        current["previous_runs"] = previous
+                    if paused:
+                        current.pop("waiting", None)
+                        current.pop("transient_retry_since", None)
+                    else:
+                        current["transient_retry_since"] = since
+                        current["waiting"] = {
+                            "since": since,
+                            "reason": reason,
+                            "retry_after": now_ts + self.TRANSIENT_LAUNCH_BACKOFF,
+                        }
+                    for key in ("concurrency", "pinned_concurrency"):
+                        current.pop(key, None)
+                    current.update(status="pending", run=None, error=None, started_at=None, finished_at=None)
+                    continue
+                current.pop("transient_retry_since", None)
+                current["error"] = f"执行机器 {self.UNREACHABLE_WAIT // 60} 分钟内一直连不上：{reason}"
+            else:
+                current.pop("transient_retry_since", None)
             if current.get("pause_requested") and not record.get("cancel_requested") and not current.get("cancel_requested"):
                 if current["status"] in ("cancelled", "interrupted"):
                     if self._requeue_paused_item(current):
@@ -1355,9 +1482,11 @@ class ProfileManager:
         adjusted = {id(item) for _, item in adjustable}
         held = sum(item.get("concurrency") or 1 for _, item in running if id(item) not in adjusted)
         room = limit - held - len(adjustable)
+        now_ts = time.time()
         waiting = interleave([[(record, item) for item in sorted((i for i in record["items"]
                                                                   if i["status"] == "pending" and id(i) not in skipped
-                                                                  and schedule.is_item_due(i, at)),
+                                                                  and schedule.is_item_due(i, at)
+                                                                  and not _waiting_backoff(i, now_ts)),
                                                                  key=lambda i: i.get("queued_at") or "")]
                               for record in records if not record.get("cancel_requested") and record["id"] not in stalled])
         admitted = waiting[:max(0, room)]
@@ -1384,9 +1513,10 @@ class ProfileManager:
             self.save(record)
             return "running"
         except ExecutorUnreachable as exc:
-            waiting = item.setdefault("waiting", {"since": time.time()})
+            waiting = item.setdefault("waiting", {"since": item.get("transient_retry_since") or time.time()})
             waiting["reason"] = str(exc)
             if time.time() - waiting["since"] > self.UNREACHABLE_WAIT:
+                item.pop("transient_retry_since", None)
                 item.update(status="failed", finished_at=now(),
                             error=f"执行机器 {self.UNREACHABLE_WAIT // 60} 分钟内一直连不上：{exc}")
                 self.save(record)
@@ -1394,6 +1524,7 @@ class ProfileManager:
             self.save(record)
             return "waiting"
         except (ValueError, OSError) as exc:
+            item.pop("transient_retry_since", None)
             item.update(status="failed", error=str(exc), finished_at=now())
             self.save(record)
             return "failed"
@@ -1528,6 +1659,11 @@ def matches_orphaned_run(item: Dict[str, Any], run: Dict[str, Any], run_created)
     if item_request_attempts(item) != run.get("attempts"):
         return False
     return item_request_tasks(item) == list(run.get("tasks") or [])
+
+
+def _waiting_backoff(item: Dict[str, Any], now_ts: float) -> bool:
+    retry_after = (item.get("waiting") or {}).get("retry_after")
+    return isinstance(retry_after, (int, float)) and now_ts < retry_after
 
 
 def attach_launched_run(record: Dict[str, Any], item: Dict[str, Any], run: Dict[str, Any],
