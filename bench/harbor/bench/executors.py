@@ -2054,7 +2054,7 @@ class RemoteRun:
                 "执行机器上的 Harbor 已按同样的时限停止")
 
     def read_events(self, process, action: Optional[str] = None) -> None:
-        session_action = action or self.action
+        session_action = action or getattr(self, "action", None)
         for line in process.stdout:
             try:
                 event = json.loads(line)
