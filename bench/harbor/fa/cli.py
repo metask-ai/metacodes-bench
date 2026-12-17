@@ -49,6 +49,7 @@ def workbench(state_dir: Optional[Path]):
     cfg = settings(config)
     store = store_config.for_workbench(cfg, config)
     jobs_dir = Path(cfg.get("jobs_dir") or root / "jobs").resolve()
+    runner.use_autofa_home(root)
     return root, store, jobs_dir
 
 

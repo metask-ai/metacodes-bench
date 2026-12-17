@@ -24,6 +24,12 @@ def claude_env(base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     return {name: value for name, value in source.items() if name not in API_KEY_VARIABLES}
 
 
+def use_autofa_home(state_dir: Path) -> Path:
+    home = Path(os.environ.setdefault("AUTOFA_HOME", str(Path(state_dir) / "fa" / "autofa")))
+    home.mkdir(parents=True, exist_ok=True)
+    return home
+
+
 def utc_now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
