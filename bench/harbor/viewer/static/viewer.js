@@ -862,6 +862,8 @@ function route() {
   if (parts[0] === 'profile' && parts[2] === 'compare' && parts[3]) return { view: 'compare', profile: parts[1], jobs: parts[3].split(',') };
   if (parts[0] === 'profile' && parts[1] && parts[2] === 'jobs') return { view: 'profile-jobs', profile: parts[1] };
   if (parts[0] === 'profile' && parts[1]) return { view: 'profile', profile: parts[1] };
+  if (parts[0] === 'job' && parts[1] && parts[2] === 'fa') return { view: 'fa', job: parts[1], id: parts[3] || null };
+  if (parts[0] === 'fa' && parts[1]) return { view: 'fa', job: null, id: parts[1] };
   if (parts[0] === 'job' && parts[1] && parts[2]) return { view: 'trial', job: parts[1], trial: parts[2] };
   if (parts[0] === 'job' && parts[1]) return { view: 'job', job: parts[1] };
   if (parts[0] === 'leaderboard' && parts[1] === 'primary') return { view: 'primary-board' };
@@ -995,6 +997,7 @@ async function render() {
     else if (r.view === 'profile-jobs') node = await renderProfileJobs(r.profile);
     else if (r.view === 'task') node = await renderProfileTask(r.profile, r.job, r.task, r.trial);
     else if (r.view === 'job') node = await renderJob(r.job);
+    else if (r.view === 'fa') node = await renderFailureAnalysis(r.job, r.id);
     else if (r.view === 'trial') node = await renderTrial(r.job, r.trial);
     else if (r.view === 'leaderboard') node = await renderLeaderboard(r.suite);
     else if (r.view === 'primary-board') node = await renderPrimaryBoard();
@@ -4242,6 +4245,7 @@ function resultLocation(value) {
 async function renderJob(name) {
   navCurrent('overview');
   const job = await api(withPrice('/api/job?name=' + encodeURIComponent(name)));
+  const analyses = Array.isArray(job.fa_analyses) ? job.fa_analyses : [];
   state.live = job.running;
   $('#title').textContent = job.name;
   crumbs([
@@ -4331,11 +4335,582 @@ async function renderJob(name) {
       h('div', { class: 'table-scroll' }, h('table', {}, h('thead', {}, head), tbody)), keys];
   });
   const csv = h('a', { class: 'button', href: withPrice('/api/job.csv?name=' + encodeURIComponent(job.name)), text: '下载 CSV' });
+  const faLink = h('a', {
+    class: 'button',
+    href: faJobHref(job.name),
+    text: analyses.length ? `失败分析（${analyses.length}）` : '失败分析',
+  });
   const breakdown = failureBreakdownPanel(job.summary, job.dataset || job.name, (status) => {
     state.jobFilter = status;
     redraw();
   });
-  return h('div', {}, metrics, breakdown, panel('概况', null, identity), panel('逐题结果', `${job.rows.length} 个 trial`, table, csv));
+  return h('div', {}, metrics, breakdown, panel('概况', null, identity, faLink), faJobPanel(job.name, analyses), panel('逐题结果', `${job.rows.length} 个 trial`, table, csv));
+}
+
+const FA_MODE_LABEL = { discover: '探索发现', detect: '检测器扫描', classify: '失败归因' };
+const FA_GROUP_LABEL = { flaky: '不稳定', none_pass: '均未通过', others_pass: '其他通过', no_run: '未运行', all_fail: '全部失败' };
+const FA_STATUS_META = {
+  done: { label: '已完成', cls: 'pos' },
+  running: { label: '运行中', cls: 'warn' },
+  failed: { label: '失败', cls: 'neg' },
+};
+const FA_RATING_META = {
+  OUTSTANDING: { label: '杰出', cls: 'pos' },
+  GOOD: { label: '良好', cls: 'pos' },
+  OK: { label: '一般', cls: 'warn' },
+  WEAK: { label: '较弱', cls: 'neg' },
+};
+const FA_VERDICT_META = {
+  yes: { label: '确认', cls: 'pos' },
+  no: { label: '否决', cls: 'neg' },
+  uncertain: { label: '存疑', cls: 'warn' },
+};
+const FA_CATEGORY_ORDER = ['model', 'harness', 'env'];
+const FA_CATEGORY_META = {
+  model: { label: '模型', cls: 'fa-cat-model', desc: '模型自身能力、推理、观测或指令遵循问题' },
+  harness: { label: 'Harness', cls: 'fa-cat-harness', desc: '上下文管理、记忆、工具协议与多 Agent 协作问题' },
+  env: { label: '环境', cls: 'fa-cat-env', desc: '题目指令、评测脚本、外部服务或本地运行环境问题' },
+};
+const FA_LAYER_LABEL = { hard: '硬锅', interface: '接口协作', model: '纯模型' };
+const FA_ABSTENTION_LABEL = {
+  insufficient_evidence: '证据不足',
+  missing_observability: '缺少可观测性',
+  evaluator_mismatch: '评测口径不符',
+  non_model_failure: '非模型故障',
+  taxonomy_gap: '分类体系缺口',
+  unknown: '未知原因',
+};
+
+function faJobHref(job) { return '#/job/' + encodeURIComponent(job) + '/fa'; }
+function faDetailHref(job, id) {
+  return job ? `#/job/${encodeURIComponent(job)}/fa/${encodeURIComponent(id)}` : `#/fa/${encodeURIComponent(id)}`;
+}
+function faTrialHref(job, trial) {
+  return `#/job/${encodeURIComponent(job)}/${encodeURIComponent(trial)}`;
+}
+function faCodeTag(code) {
+  if (!code) return null;
+  return h('span', { class: 'fa-code-tag mono', text: code });
+}
+function faDuration(started, finished) {
+  if (!started || !finished) return null;
+  const t0 = Date.parse(started);
+  const t1 = Date.parse(finished);
+  if (Number.isNaN(t0) || Number.isNaN(t1) || t1 < t0) return null;
+  return (t1 - t0) / 1000;
+}
+function faStatusTag(status) {
+  const meta = FA_STATUS_META[status] || { label: status || '未知', cls: '' };
+  return h('span', { class: 'tag ' + meta.cls, text: meta.label });
+}
+function faModeLabel(mode) { return FA_MODE_LABEL[mode] || mode || '未知模式'; }
+function faGroupLabel(group) { return FA_GROUP_LABEL[group] || group || '未指定'; }
+function faSummaryText(item) {
+  if (item.mode === 'classify') return `${int(item.classification_count || 0)} 条归因`;
+  if (item.mode === 'discover' || item.mode === 'detect') return `${int(item.detector_count || 0)} 个检测器`;
+  const parts = [];
+  if (item.detector_count) parts.push(`${int(item.detector_count)} 个检测器`);
+  if (item.classification_count) parts.push(`${int(item.classification_count)} 条归因`);
+  return parts.join(' · ') || '—';
+}
+
+function faAnalysesTable(jobName, analyses) {
+  if (!analyses.length) {
+    return h('div', { class: 'panel-body' },
+      h('div', { class: 'fa-empty-hint' },
+        h('span', { text: '该作业暂无失败分析记录。可在终端运行 ' }),
+        h('code', { class: 'mono', text: `metacodes-bench fa discover --job ${jobName}` }),
+        h('span', { text: ' 或 ' }),
+        h('code', { class: 'mono', text: `metacodes-bench fa classify --job ${jobName}` }),
+        h('span', { text: ' 生成分析结果。' })));
+  }
+  const rows = analyses.map((item) => {
+    const targetJob = item.job || jobName;
+    const elapsed = faDuration(item.started_at, item.finished_at);
+    const taskCount = Array.isArray(item.tasks) ? item.tasks.length : 0;
+    const trialCount = Array.isArray(item.trials) ? item.trials.length : 0;
+    return h('tr', { class: 'link', onclick: () => { location.hash = faDetailHref(targetJob, item.id); } },
+      h('td', {},
+        h('div', { class: 'fa-inline' },
+          h('strong', { text: faModeLabel(item.mode) }),
+          faCodeTag(item.mode)),
+        h('span', { class: 'sub mono', text: item.id })),
+      h('td', {},
+        h('div', { class: 'fa-inline' },
+          h('span', { text: faGroupLabel(item.group) }),
+          item.group ? faCodeTag(item.group) : null)),
+      h('td', {}, faStatusTag(item.status), item.error ? h('span', { class: 'sub flag', text: item.error }) : null),
+      h('td', {}, h('span', { text: faSummaryText(item) }),
+        h('span', { class: 'sub', text: `${int(taskCount)} 题 · ${int(trialCount)} 样本` })),
+      h('td', { class: 'num mono', text: when(item.started_at) }),
+      h('td', { class: 'num mono', text: elapsed !== null ? dur(elapsed) : '—' }));
+  });
+  return h('div', { class: 'table-scroll' },
+    h('table', { class: 'fa-list-table' },
+      h('thead', {}, h('tr', {},
+        h('th', { text: '分析模式' }),
+        h('th', { text: '分组' }),
+        h('th', { text: '状态' }),
+        h('th', { text: '分析结果' }),
+        h('th', { class: 'num', text: '开始时间' }),
+        h('th', { class: 'num', text: '耗时' }))),
+      h('tbody', {}, rows)));
+}
+
+function faJobPanel(jobName, analyses) {
+  const action = h('a', { class: 'button', href: faJobHref(jobName), text: '打开失败分析页' });
+  const sub = analyses.length ? `共 ${analyses.length} 条分析记录，点击查看详情` : '尚未生成分析结果';
+  return panel('失败分析', sub, faAnalysesTable(jobName, analyses), action);
+}
+
+function renderFaDiscoverView(analysis, detectors) {
+  const jobName = analysis.job || '';
+  const qualified = detectors.filter((d) => d.rating === 'OUTSTANDING' || d.rating === 'GOOD').length;
+  const totalCaught = detectors.reduce((acc, d) => acc + (Number(d.n_fail_caught) || 0), 0);
+  const maxPrecision = detectors.reduce((acc, d) => (typeof d.precision === 'number' ? Math.max(acc, d.precision) : acc), -1);
+  const kpis = h('div', { class: 'metrics' },
+    metric('检测器总数', int(detectors.length), analysis.mode === 'detect' ? '复用已有检测器库' : '自动探索生成', true),
+    metric('高置信检测器', int(qualified), '杰出 / 良好评级'),
+    metric('命中失败样本', int(totalCaught), '累计捕获条数'),
+    metric('最高精确率', maxPrecision >= 0 ? pct(maxPrecision, 1) : '—', '检测器精确率峰值'));
+
+  if (!detectors.length) {
+    return h('div', {}, kpis, panel('检测器列表', null, h('div', { class: 'empty', text: '本次分析未产出检测器结果。' })));
+  }
+
+  let ratingFilter = 'all';
+  let query = '';
+  const ratingCounts = {};
+  for (const d of detectors) {
+    const key = d.rating || 'UNRATED';
+    ratingCounts[key] = (ratingCounts[key] || 0) + 1;
+  }
+  const ratingOrder = ['all', 'OUTSTANDING', 'GOOD', 'OK', 'WEAK', 'UNRATED'].filter((k) => k === 'all' || ratingCounts[k]);
+
+  const body = localView((redraw) => {
+    const q = query.trim().toLowerCase();
+    const visible = detectors.filter((d) => {
+      const rKey = d.rating || 'UNRATED';
+      if (ratingFilter !== 'all' && rKey !== ratingFilter) return false;
+      if (!q) return true;
+      const hay = [d.name, d.description, d.mechanism, d.rating, ...(d.hits || []).map((x) => `${x.task || ''} ${x.trial || ''}`)].join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+
+    const filters = h('div', { class: 'filters', role: 'group', 'aria-label': '按评级筛选检测器' },
+      ratingOrder.map((key) => {
+        const label = key === 'all'
+          ? `全部 ${detectors.length}`
+          : key === 'UNRATED'
+            ? `未评级 ${ratingCounts[key]}`
+            : `${FA_RATING_META[key].label} ${ratingCounts[key]}`;
+        return h('button', {
+          type: 'button',
+          class: ratingFilter === key ? 'on' : null,
+          onclick: () => { ratingFilter = key; redraw(); },
+        }, label);
+      }));
+    const search = h('input', {
+      type: 'search',
+      placeholder: '搜索检测器名称、机理或任务',
+      value: query,
+      'aria-label': '搜索检测器',
+      'data-focus-key': 'fa-detector-search',
+      oninput: (e) => { query = e.target.value; redraw(); },
+    });
+
+    const cards = visible.length ? visible.map((det, idx) => {
+      const ratingMeta = det.rating ? (FA_RATING_META[det.rating] || { label: det.rating, cls: '' }) : { label: '未评级', cls: '' };
+      const judge = det.judge && typeof det.judge === 'object' ? det.judge : null;
+      const verdicts = Array.isArray(judge?.verdicts) ? judge.verdicts : [];
+      const hits = Array.isArray(det.hits) ? det.hits : [];
+      const sourceLines = det.source ? String(det.source).split('\n').length : 0;
+
+      const statItems = [
+        ['精确率', pct(det.precision, 1)],
+        ['召回率', pct(det.recall, 1)],
+        ['基准精确率', pct(det.ppv_at_pi0, 1)],
+        ['扫描样本', det.n_items !== null && det.n_items !== undefined ? int(det.n_items) : '—'],
+        ['命中样本', det.n_flagged !== null && det.n_flagged !== undefined ? int(det.n_flagged) : int(hits.length)],
+        ['捕获失败', det.n_fail_caught !== null && det.n_fail_caught !== undefined ? int(det.n_fail_caught) : '—'],
+        ['裁判确认', judge ? `${int(judge.n_yes)} / ${int(judge.n_judged)}（${pct(judge.adherence, 0)}）` : '未复核'],
+      ];
+
+      const judgeBlock = h('div', { class: 'fa-subblock' },
+        h('div', { class: 'fa-subhead' },
+          h('strong', { text: '裁判复核结论' }),
+          judge
+            ? h('span', { class: 'muted', text: `一致率 ${pct(judge.adherence, 1)} · 确认 ${int(judge.n_yes)} / 共复核 ${int(judge.n_judged)} 条` })
+            : h('span', { class: 'muted', text: '未执行裁判复核' })),
+        verdicts.length
+          ? h('div', { class: 'fa-verdict-list' }, verdicts.map((v) => {
+            const vm = FA_VERDICT_META[v.verdict] || { label: v.verdict || '未知', cls: '' };
+            return h('div', { class: 'fa-verdict-item' },
+              h('div', { class: 'fa-verdict-head' },
+                h('div', { class: 'fa-inline' },
+                  h('span', { class: 'tag ' + vm.cls, text: vm.label }),
+                  faCodeTag(v.verdict)),
+                v.trial && jobName
+                  ? h('a', { href: faTrialHref(jobName, v.trial), class: 'mono fa-trial-link', text: v.trial })
+                  : h('span', { class: 'mono muted', text: v.trial || '—' })),
+              h('p', { class: 'fa-text', text: v.rationale || '无裁判说明' }));
+          }))
+          : h('div', { class: 'muted fa-note', text: '暂无逐条裁判理由。' }));
+
+      const hitsBlock = h('div', { class: 'fa-subblock' },
+        h('div', { class: 'fa-subhead' },
+          h('strong', { text: '命中样本' }),
+          h('span', { class: 'muted', text: `共 ${hits.length} 条，点击跳转到 Trial 轨迹页` })),
+        hits.length
+          ? h('div', { class: 'fa-hit-list' }, hits.map((hit) => {
+            const isFail = hit.outcome !== 'pass';
+            const trialLink = hit.trial && jobName
+              ? h('a', { class: 'fa-hit-chip', href: faTrialHref(jobName, hit.trial) },
+                h('span', { class: 'tag ' + (isFail ? 'neg' : 'pos'), text: isFail ? '失败' : '通过' }),
+                h('span', { class: 'fa-hit-task', text: hit.task || hit.trial }),
+                h('span', { class: 'mono muted fa-hit-trial', text: hit.trial }))
+              : h('span', { class: 'fa-hit-chip' },
+                h('span', { class: 'tag ' + (isFail ? 'neg' : 'pos'), text: isFail ? '失败' : '通过' }),
+                h('span', { text: hit.task || hit.trial || '—' }));
+            return trialLink;
+          }))
+          : h('div', { class: 'muted fa-note', text: '无命中样本。' }));
+
+      const sourceBlock = det.source ? h('details', { class: 'call fa-source-box', 'data-key': `fa-src-${analysis.id}-${idx}` },
+        h('summary', {},
+          h('span', { text: '展开查看 Python 检测器源码' }),
+          h('span', { class: 'muted mono', text: `${sourceLines} 行` })),
+        h('pre', { text: det.source })) : null;
+
+      return h('article', { class: 'fa-detector-card' },
+        h('div', { class: 'fa-card-head' },
+          h('div', { class: 'fa-card-title' },
+            h('h3', { class: 'mono', text: det.name || `detector_${idx + 1}` }),
+            h('div', { class: 'fa-inline' },
+              h('span', { class: 'tag ' + ratingMeta.cls, text: ratingMeta.label }),
+              det.rating ? faCodeTag(det.rating) : null))),
+        det.description ? h('div', { class: 'fa-field' },
+          h('span', { class: 'fa-field-label', text: '模式描述' }),
+          h('p', { class: 'fa-text', text: det.description })) : null,
+        det.mechanism ? h('div', { class: 'fa-field' },
+          h('span', { class: 'fa-field-label', text: '失效机理' }),
+          h('p', { class: 'fa-text muted', text: det.mechanism })) : null,
+        h('div', { class: 'fa-stat-grid' }, statItems.map(([label, val]) => h('div', { class: 'fa-stat' },
+          h('span', { text: label }),
+          h('strong', { class: 'mono', text: val })))),
+        judgeBlock,
+        hitsBlock,
+        sourceBlock);
+    }) : [h('div', { class: 'empty', text: '没有符合筛选条件的检测器。' })];
+
+    return [
+      h('div', { class: 'panel-body toolbar' }, filters, search),
+      h('div', { class: 'fa-card-stack' }, cards),
+    ];
+  });
+
+  return h('div', {}, kpis, panel('检测器卡片', `共 ${detectors.length} 个检测器`, body));
+}
+
+function renderFaClassifyView(analysis, classifications, taxonomy) {
+  const jobName = analysis.job || '';
+  const tax = taxonomy && typeof taxonomy === 'object' ? taxonomy : {};
+  const attributed = [];
+  const abstained = [];
+  for (const item of classifications) {
+    if (item.abstained || !item.code) abstained.push(item);
+    else attributed.push(item);
+  }
+
+  const catTotals = { model: 0, harness: 0, env: 0 };
+  const catLayers = {
+    model: { model: 0 },
+    harness: { hard: 0, interface: 0 },
+    env: { hard: 0, interface: 0 },
+  };
+  const leafCounts = new Map();
+  for (const item of attributed) {
+    const info = tax[item.code] || null;
+    const cat = info?.category || 'model';
+    const layer = info?.layer || (cat === 'model' ? 'model' : 'interface');
+    if (cat in catTotals) catTotals[cat] += 1;
+    if (catLayers[cat] && layer in catLayers[cat]) catLayers[cat][layer] += 1;
+    leafCounts.set(item.code, (leafCounts.get(item.code) || 0) + 1);
+  }
+
+  const totalAttr = attributed.length;
+  const kpis = h('div', { class: 'metrics' },
+    metric('已归因样本', int(totalAttr), `共 ${int(classifications.length)} 条分析样本`, true),
+    metric('弃权样本', int(abstained.length), '证据不足或无法归因，下方单独列出'),
+    metric('涉及错误叶子', int(leafCounts.size), '来自 53 类统一失败分类体系'),
+    metric('三类归口', `${catTotals.model} / ${catTotals.harness} / ${catTotals.env}`, '模型 / Harness / 环境'));
+
+  const ratioBar = h('div', { class: 'panel-body fa-cat-overview' },
+    h('div', {
+      class: 'fa-cat-bar',
+      role: 'img',
+      'aria-label': FA_CATEGORY_ORDER.map((c) => `${FA_CATEGORY_META[c].label} ${catTotals[c]} 条`).join('，'),
+    }, totalAttr > 0
+      ? FA_CATEGORY_ORDER.map((c) => (catTotals[c] > 0
+        ? h('span', {
+          class: 'fa-cat-seg ' + FA_CATEGORY_META[c].cls,
+          width: (100 * catTotals[c] / totalAttr) + '%',
+          title: `${FA_CATEGORY_META[c].label}：${catTotals[c]} 条（${pct(catTotals[c] / totalAttr, 1)}）`,
+        })
+        : null))
+      : h('span', { class: 'fa-cat-empty', text: '暂无已归因样本' })),
+    h('div', { class: 'fa-cat-cards' }, FA_CATEGORY_ORDER.map((c) => {
+      const meta = FA_CATEGORY_META[c];
+      const count = catTotals[c];
+      const share = totalAttr > 0 ? pct(count / totalAttr, 1) : '0.0%';
+      const layerDetail = c === 'model'
+        ? `纯模型能力 ${int(catLayers.model.model)}`
+        : `硬锅 ${int(catLayers[c].hard)} · 接口协作 ${int(catLayers[c].interface)}`;
+      return h('div', { class: 'fa-cat-card ' + meta.cls },
+        h('div', { class: 'fa-cat-card-top' },
+          h('span', { class: 'fa-cat-dot ' + meta.cls }),
+          h('strong', { text: meta.label }),
+          h('span', { class: 'mono fa-cat-share', text: share })),
+        h('div', { class: 'fa-cat-card-num mono', text: `${int(count)} 条` }),
+        h('div', { class: 'muted fa-cat-card-sub', text: layerDetail }),
+        h('div', { class: 'muted fa-cat-card-desc', text: meta.desc }));
+    })));
+
+  const leaves = [...leafCounts.entries()]
+    .map(([code, count]) => {
+      const info = tax[code] || {};
+      return {
+        code,
+        count,
+        name_zh: info.name_zh || code,
+        desc_zh: info.desc_zh || '未在中文映射表中定义',
+        category: info.category || 'model',
+        layer: info.layer || 'model',
+      };
+    })
+    .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code));
+
+  let catFilter = 'all';
+  let codeFilter = null;
+  let query = '';
+
+  const interactive = localView((redraw) => {
+    const leafTable = leaves.length ? h('div', { class: 'table-scroll' },
+      h('table', { class: 'fa-leaf-table' },
+        h('thead', {}, h('tr', {},
+          h('th', { text: '错误类别' }),
+          h('th', { text: '三类归口' }),
+          h('th', { text: '责任层' }),
+          h('th', { class: 'num', text: '命中数' }),
+          h('th', { text: '占比' }),
+          h('th', { text: '中文说明' }))),
+        h('tbody', {}, leaves.map((leaf) => {
+          const share = totalAttr > 0 ? leaf.count / totalAttr : 0;
+          const active = codeFilter === leaf.code;
+          const catMeta = FA_CATEGORY_META[leaf.category] || FA_CATEGORY_META.model;
+          return h('tr', {
+            class: 'link' + (active ? ' fa-row-active' : ''),
+            onclick: () => { codeFilter = active ? null : leaf.code; redraw(); },
+          },
+          h('td', {},
+            h('div', { class: 'fa-inline' },
+              h('strong', { text: leaf.name_zh }),
+              faCodeTag(leaf.code))),
+          h('td', {}, h('span', { class: 'fa-cat-pill ' + catMeta.cls, text: catMeta.label })),
+          h('td', {}, h('span', { class: 'tag', text: FA_LAYER_LABEL[leaf.layer] || leaf.layer })),
+          h('td', { class: 'num mono', text: int(leaf.count) }),
+          h('td', {},
+            h('div', { class: 'fa-share-cell' },
+              h('div', { class: 'fa-mini-bar' }, h('span', { class: catMeta.cls, width: (share * 100) + '%' })),
+              h('span', { class: 'mono', text: pct(share, 1) }))),
+          h('td', { class: 'wrap muted', text: leaf.desc_zh }));
+        })))) : h('div', { class: 'empty', text: '暂无叶子分类统计。' });
+
+    const q = query.trim().toLowerCase();
+    const visibleCases = attributed.filter((item) => {
+      const info = tax[item.code] || {};
+      const cat = info.category || 'model';
+      if (catFilter !== 'all' && cat !== catFilter) return false;
+      if (codeFilter && item.code !== codeFilter) return false;
+      if (!q) return true;
+      const hay = [
+        item.task, item.trial, item.code, info.name_zh, item.rationale, item.counterfactual,
+        ...(item.causal_chain || []),
+      ].filter(Boolean).join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+
+    const filters = h('div', { class: 'filters', role: 'group', 'aria-label': '按三类归口筛选结论' },
+      ['all', ...FA_CATEGORY_ORDER].map((key) => {
+        const label = key === 'all' ? `全部 ${totalAttr}` : `${FA_CATEGORY_META[key].label} ${catTotals[key]}`;
+        return h('button', {
+          type: 'button',
+          class: catFilter === key ? 'on' : null,
+          onclick: () => { catFilter = key; redraw(); },
+        }, label);
+      }));
+    const activeCodePill = codeFilter ? h('button', {
+      type: 'button',
+      class: 'button sm',
+      onclick: () => { codeFilter = null; redraw(); },
+    }, `已筛选：${tax[codeFilter]?.name_zh || codeFilter}（${codeFilter}） ×`) : null;
+    const search = h('input', {
+      type: 'search',
+      placeholder: '搜索任务、错误类别或因果链',
+      value: query,
+      'aria-label': '搜索归因结论',
+      'data-focus-key': 'fa-classify-search',
+      oninput: (e) => { query = e.target.value; redraw(); },
+    });
+
+    const caseCards = visibleCases.length ? visibleCases.map((item) => {
+      const info = tax[item.code] || {};
+      const cat = info.category || 'model';
+      const layer = info.layer || 'model';
+      const catMeta = FA_CATEGORY_META[cat] || FA_CATEGORY_META.model;
+      const chain = Array.isArray(item.causal_chain) ? item.causal_chain : [];
+      const citations = Array.isArray(item.citations) ? item.citations : [];
+
+      return h('article', { class: 'fa-case-card' },
+        h('div', { class: 'fa-case-head' },
+          h('div', { class: 'fa-case-identity' },
+            h('strong', { class: 'fa-case-name', text: info.name_zh || item.code }),
+            faCodeTag(item.code),
+            h('span', { class: 'fa-cat-pill ' + catMeta.cls, text: catMeta.label }),
+            h('span', { class: 'tag', text: FA_LAYER_LABEL[layer] || layer }),
+            item.critical_step !== null && item.critical_step !== undefined
+              ? h('span', { class: 'tag warn mono', text: `关键步骤 #${item.critical_step}` })
+              : null),
+          h('div', { class: 'fa-case-trial' },
+            h('span', { class: 'muted', text: item.task || '' }),
+            item.trial && jobName
+              ? h('a', { href: faTrialHref(jobName, item.trial), class: 'mono fa-trial-link', text: item.trial })
+              : h('span', { class: 'mono muted', text: item.trial || '—' }))),
+        item.rationale ? h('p', { class: 'fa-text', text: item.rationale }) : null,
+        chain.length ? h('div', { class: 'fa-subblock' },
+          h('span', { class: 'fa-field-label', text: '因果链' }),
+          h('ol', { class: 'fa-chain' }, chain.map((step) => h('li', { text: step })))) : null,
+        item.counterfactual ? h('div', { class: 'fa-counterfactual' },
+          h('span', { class: 'fa-field-label', text: '反事实推理' }),
+          h('p', { class: 'fa-text', text: item.counterfactual })) : null,
+        citations.length ? h('div', { class: 'fa-subblock' },
+          h('span', { class: 'fa-field-label', text: '证据引用' }),
+          h('div', { class: 'fa-citations' }, citations.map((c) => h('div', { class: 'fa-citation' },
+            h('div', { class: 'fa-citation-meta' },
+              c.step !== null && c.step !== undefined ? h('span', { class: 'tag mono', text: `步骤 #${c.step}` }) : null,
+              c.artifact ? h('span', { class: 'mono muted', text: c.artifact }) : null),
+            c.quote ? h('blockquote', { class: 'mono', text: c.quote }) : null)))) : null);
+    }) : [h('div', { class: 'empty', text: '没有符合筛选条件的归因结论。' })];
+
+    return [
+      panel('叶子分布表', '点击任意行可按该错误类别筛选下方逐条结论', leafTable),
+      panel('逐条归因结论', `显示 ${visibleCases.length} / ${totalAttr} 条`, h('div', {},
+        h('div', { class: 'panel-body toolbar' }, filters, activeCodePill, search),
+        h('div', { class: 'fa-card-stack' }, caseCards))),
+    ];
+  });
+
+  const abstainedPanel = panel('弃权结论', `单独列出 · 共 ${abstained.length} 条`, abstained.length
+    ? h('div', { class: 'fa-card-stack' }, abstained.map((item) => {
+      const reasonCode = item.abstention_reason || 'unknown';
+      const reasonZh = FA_ABSTENTION_LABEL[reasonCode] || reasonCode;
+      const chain = Array.isArray(item.causal_chain) ? item.causal_chain : [];
+      const citations = Array.isArray(item.citations) ? item.citations : [];
+      return h('article', { class: 'fa-case-card fa-abstained-card' },
+        h('div', { class: 'fa-case-head' },
+          h('div', { class: 'fa-case-identity' },
+            h('span', { class: 'tag warn', text: `弃权 · ${reasonZh}` }),
+            faCodeTag(reasonCode)),
+          h('div', { class: 'fa-case-trial' },
+            h('span', { class: 'muted', text: item.task || '' }),
+            item.trial && jobName
+              ? h('a', { href: faTrialHref(jobName, item.trial), class: 'mono fa-trial-link', text: item.trial })
+              : h('span', { class: 'mono muted', text: item.trial || '—' }))),
+        item.rationale ? h('p', { class: 'fa-text', text: item.rationale }) : null,
+        chain.length ? h('div', { class: 'fa-subblock' },
+          h('span', { class: 'fa-field-label', text: '观测过程' }),
+          h('ol', { class: 'fa-chain' }, chain.map((step) => h('li', { text: step })))) : null,
+        citations.length ? h('div', { class: 'fa-subblock' },
+          h('span', { class: 'fa-field-label', text: '证据引用' }),
+          h('div', { class: 'fa-citations' }, citations.map((c) => h('div', { class: 'fa-citation' },
+            h('div', { class: 'fa-citation-meta' },
+              c.step !== null && c.step !== undefined ? h('span', { class: 'tag mono', text: `步骤 #${c.step}` }) : null,
+              c.artifact ? h('span', { class: 'mono muted', text: c.artifact }) : null),
+            c.quote ? h('blockquote', { class: 'mono', text: c.quote }) : null)))) : null);
+    }))
+    : h('div', { class: 'empty', text: '本次归因无弃权样本。' }));
+
+  return h('div', {}, kpis, panel('模型 / Harness / 环境 三类归口占比', '按已归因样本统计，点击下方叶子表可下钻查看逐条证据', ratioBar), interactive, abstainedPanel);
+}
+
+async function renderFailureAnalysis(jobName, analysisId) {
+  navCurrent('overview');
+  if (!analysisId) {
+    const res = await api('/api/fa/analyses' + (jobName ? '?job=' + encodeURIComponent(jobName) : ''));
+    const analyses = Array.isArray(res?.analyses) ? res.analyses : [];
+    state.live = analyses.some((a) => a.status === 'running');
+    $('#title').textContent = jobName ? `失败分析 · ${jobName}` : '失败分析';
+    crumbs([
+      { text: 'Profiles', href: '#/' },
+      ...(jobName ? [{ text: jobName, href: '#/job/' + encodeURIComponent(jobName) }] : []),
+      { text: '失败分析' },
+    ]);
+    const backBtn = jobName ? h('a', { class: 'button', href: '#/job/' + encodeURIComponent(jobName), text: '返回作业详情' }) : null;
+    return h('div', {}, panel('失败分析记录', `共 ${analyses.length} 条记录`, faAnalysesTable(jobName || '', analyses), backBtn));
+  }
+
+  const detail = await api('/api/fa/analysis?id=' + encodeURIComponent(analysisId));
+  const analysis = detail.analysis || { id: analysisId };
+  const resolvedJob = jobName || analysis.job || '';
+  const listRes = resolvedJob
+    ? await api('/api/fa/analyses?job=' + encodeURIComponent(resolvedJob)).catch(() => ({ analyses: [] }))
+    : { analyses: [] };
+  const siblings = Array.isArray(listRes?.analyses) ? listRes.analyses : [];
+  state.live = analysis.status === 'running';
+
+  $('#title').textContent = `失败分析 · ${faModeLabel(analysis.mode)}`;
+  crumbs([
+    { text: 'Profiles', href: '#/' },
+    ...(resolvedJob ? [
+      { text: resolvedJob, href: '#/job/' + encodeURIComponent(resolvedJob) },
+      { text: '失败分析', href: faJobHref(resolvedJob) },
+    ] : [{ text: '失败分析' }]),
+    { text: analysis.id },
+  ]);
+
+  const switcher = siblings.length > 1 ? h('div', { class: 'profile-subnav' },
+    h('div', { class: 'profile-subnav-tabs' }, siblings.map((item) => h('a', {
+      class: 'profile-subnav-tab',
+      href: faDetailHref(resolvedJob, item.id),
+      'aria-current': item.id === analysis.id ? 'page' : null,
+    }, h('span', { text: faModeLabel(item.mode) }), h('span', { class: 'subnav-count', text: faGroupLabel(item.group) })))),
+    resolvedJob ? h('div', { class: 'profile-subnav-actions' },
+      h('a', { class: 'button sm', href: '#/job/' + encodeURIComponent(resolvedJob), text: '返回作业详情' })) : null) : null;
+
+  const elapsed = faDuration(analysis.started_at, analysis.finished_at);
+  const taskCount = Array.isArray(analysis.tasks) ? analysis.tasks.length : 0;
+  const trialCount = Array.isArray(analysis.trials) ? analysis.trials.length : 0;
+  const metaBar = h('div', { class: 'panel fa-meta-bar' },
+    h('div', { class: 'fa-meta-items' },
+      h('span', { class: 'fa-inline' }, h('strong', { text: faModeLabel(analysis.mode) }), faCodeTag(analysis.mode)),
+      h('span', { class: 'fa-inline' }, h('span', { class: 'muted', text: '分组' }), h('span', { text: faGroupLabel(analysis.group) }), analysis.group ? faCodeTag(analysis.group) : null),
+      h('span', { class: 'fa-inline' }, h('span', { class: 'muted', text: '状态' }), faStatusTag(analysis.status)),
+      h('span', { class: 'muted', text: `覆盖 ${int(taskCount)} 题 · ${int(trialCount)} 样本` }),
+      h('span', { class: 'muted mono', text: `开始 ${when(analysis.started_at)}${elapsed !== null ? ' · 用时 ' + dur(elapsed) : ''}` })),
+    analysis.error ? h('div', { class: 'fa-error-banner', text: `分析报错：${analysis.error}` }) : null);
+
+  const detectors = Array.isArray(detail.detectors) ? detail.detectors : [];
+  const classifications = Array.isArray(detail.classifications) ? detail.classifications : [];
+  const taxonomy = detail.taxonomy_zh || {};
+  const views = [];
+  if (analysis.mode === 'classify') {
+    views.push(renderFaClassifyView(analysis, classifications, taxonomy));
+    if (detectors.length) views.push(renderFaDiscoverView(analysis, detectors));
+  } else {
+    views.push(renderFaDiscoverView(analysis, detectors));
+    if (classifications.length) views.push(renderFaClassifyView(analysis, classifications, taxonomy));
+  }
+  return h('div', {}, switcher, metaBar, ...views);
 }
 
 // ------------------------------------------------------------ trial

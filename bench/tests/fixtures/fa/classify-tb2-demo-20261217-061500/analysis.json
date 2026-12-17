@@ -1,0 +1,26 @@
+{
+  "schema": "bench-fa-v1",
+  "id": "classify-tb2-demo-20261217-061500",
+  "mode": "classify",
+  "job": "tb2-demo",
+  "group": "flaky",
+  "tasks": [
+    "biped-contact-dynamics",
+    "distributed-dedup",
+    "lake-temp-glm",
+    "layout-config-recreation2",
+    "sound-change-cascade"
+  ],
+  "trials": [
+    "sound-change-cascade__cei4HUY",
+    "layout-config-recreation2__oPYUqmW",
+    "biped-contact-dynamics__gfgj2N8",
+    "distributed-dedup__DMRSyBf",
+    "lake-temp-glm__ekwh6t9"
+  ],
+  "status": "done",
+  "started_at": "2026-12-17T06:15:00Z",
+  "finished_at": "2026-12-17T06:24:18Z",
+  "error": null,
+  "autofa_run_dir": null
+}
