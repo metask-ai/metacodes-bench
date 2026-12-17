@@ -278,17 +278,15 @@ def materialize(root: Path, job: str, entries: Iterable[Entry]) -> Path:
     for entry in entries:
         if not safe_relpath(entry.relpath):
             raise StoreError(f"refusing to write stored file {entry.relpath!r} of job {job}: unsafe path")
-        path = job_dir.joinpath(*entry.relpath.split("/"))
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path = job_dir / entry.relpath
         if job_dir not in path.resolve().parents:
             raise StoreError(f"refusing to write stored file {entry.relpath!r} of job {job}: outside the job")
-        if entry.size is None:
-            path.write_bytes(entry.content)
-        else:
-            # A sparse file of the recorded size ending in the stored tail:
-            # the size and the tail are all data.py reads of a large file.
-            tail = entry.content[len(entry.content) - min(entry.size, len(entry.content)):]
-            with open(path, "wb") as handle:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as handle:
+            if entry.size is None:
+                handle.write(entry.content)
+            else:
+                tail = entry.content[len(entry.content) - min(entry.size, len(entry.content)):]
                 handle.truncate(entry.size)
                 handle.seek(entry.size - len(tail))
                 handle.write(tail)
