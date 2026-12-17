@@ -77,6 +77,10 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+async def prepare_alpine_apk(agent: BaseInstalledAgent, environment: BaseEnvironment) -> None:
+    await agent.exec_as_root(environment, command=cmd.alpine_apk_setup_command())
+
+
 async def ensure_ca_bundle(agent: BaseInstalledAgent, environment: BaseEnvironment) -> None:
     """Install the system CA bundle when the image has none.
 
@@ -204,6 +208,8 @@ class MetacodesAgent(BaseInstalledAgent):
                 f'test "$(sha256sum {binary} | cut -d" " -f1)" = {self._binary_sha256}'
             ),
         )
+        await prepare_alpine_apk(self, environment)
+        await self.exec_as_root(environment, command=cmd.ALPINE_COMPAT_INSTALL)
         # Fails here, with metacodes' own loader message, when the task image's
         # glibc is older than the bundle needs.
         result = await self.exec_as_agent(environment, command=self.get_version_command())

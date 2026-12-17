@@ -614,7 +614,7 @@ def judge(suite: Suite, cfg, *, root=None, imported_model=None) -> Optional[Dict
     if not isinstance(model, str) or not JUDGE_MODEL.fullmatch(model):
         raise ValueError(f"judges.{suite.id}.model 无效：{str(model)[:80]}")
     env = dict(declared["env"])
-    if set(env) - {"api_key", "base_url", "model", "ca_file"} or \
+    if set(env) - {"api_key", "base_url", "model", "ca_file", "ca_pem"} or \
             not all(k in env for k in ("api_key", "base_url", "model")) or \
             not all(isinstance(v, str) and JUDGE_ENV_NAME.fullmatch(v) for v in env.values()):
         raise ValueError(suite.id + " 适配器的 JUDGE.env 无效")

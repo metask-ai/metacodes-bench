@@ -1,11 +1,19 @@
+import base64
+import json
+import os
+import ssl
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest.mock import patch
 
 from bench.harbor import suites
-from bench.harbor.adapters.graders.swe_atlas_aa_grader import grade
+from bench.harbor.adapters.graders.swe_atlas_aa_grader import grade, vote
+from bench.harbor.profiling import StaticCredential, TimingRelay
 from bench.harbor.suites import artificial_analysis as aa
+from bench.tests.http_fixture import BoundedThreadingHTTPServer as ThreadingHTTPServer
 
 
 class UpstreamBenchTest(unittest.TestCase):
@@ -95,4 +103,55 @@ class UpstreamBenchTest(unittest.TestCase):
             dockerfile = (scratch / row["task_id"] / "environment" / "Dockerfile").read_text(encoding="utf-8")
             self.assertIn("FROM ghcr.io/scaleapi/swe-atlas:swe_atlas_QnA_grafana_k6_1.0\n", dockerfile)
             self.assertIn("\nENTRYPOINT []\n", dockerfile)
+
+    def test_swe_atlas_vote_trusts_judge_ca_pem_over_tls(self):
+        class JudgeUpstream(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or "0")
+                self.rfile.read(length)
+                body = json.dumps({"choices": [{"finish_reason": "stop", "message": {
+                    "content": json.dumps({"reason": "ok", "evidence": ["line 1"], "verdict": "YES"})}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), JudgeUpstream)
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        self.addCleanup(upstream.server_close)
+        self.addCleanup(upstream.shutdown)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            upstream_url = f"http://127.0.0.1:{upstream.server_port}"
+            with TimingRelay(upstream_url, StaticCredential("agent-real"), root / "metrics",
+                             bind="127.0.0.1", tls=True, token="mcb-agent",
+                             judge_token="mcb-judge", judge_credential=StaticCredential("judge-real"),
+                             judge_route={"model": "glm-5.3-flash", "upstream": upstream_url,
+                                          "auth_header": "Authorization", "auth_prefix": "Bearer "}) as relay:
+                ca_pem = relay.ca_path.read_text(encoding="utf-8")
+                ca_b64 = base64.b64encode(ca_pem.encode("utf-8")).decode("ascii")
+                base_env = {"JUDGE_BASE_URL": relay.url.rstrip("/") + "/bench-judge/v1",
+                            "JUDGE_API_KEY": "mcb-judge"}
+                with patch.dict(os.environ, base_env, clear=True):
+                    with self.assertRaises(ssl.SSLCertVerificationError):
+                        vote({"model": "glm-5.3-flash", "messages": []})
+                for value in (ca_b64, ca_pem):
+                    with patch.dict(os.environ, {**base_env, "JUDGE_CA_PEM": value}, clear=True):
+                        self.assertTrue(vote({"model": "glm-5.3-flash", "messages": []}))
+
+    def test_swe_atlas_validate_judge_tasks_requires_current_grader(self):
+        from bench.harbor.adapters import swe_atlas_aa as atlas
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = Path(directory)
+            grader = dataset / "sample" / "tests" / "grade.py"
+            grader.parent.mkdir(parents=True)
+            grader.write_text("# stale grader without JUDGE_CA_PEM\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "重新准备数据集"):
+                atlas.validate_judge_tasks(dataset, ["sample"], {"model": atlas.JUDGE["published_model"]})
+            grader.write_bytes(atlas.GRADER.read_bytes())
+            atlas.validate_judge_tasks(dataset, ["sample"], {"model": atlas.JUDGE["published_model"]})
 

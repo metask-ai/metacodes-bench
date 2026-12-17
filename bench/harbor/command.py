@@ -220,6 +220,29 @@ CA_PACKAGE_INSTALL = {
     "apk": "apk add --no-cache ca-certificates",
 }
 
+ALPINE_COMPAT_INSTALL = (
+    'if [ -f /etc/alpine-release ] && [ ! -e /lib/libgcompat.so.0 ]; then '
+    'apk add --no-cache gcompat; fi'
+)
+
+
+def alpine_apk_setup_command(repositories: str = "/etc/apk/repositories") -> str:
+    repo = shlex.quote(repositories)
+    return (
+        f'if [ -f {repo} ]; then '
+        'if [ -n "${APK_MIRROR:-}" ]; then '
+        'mirror="${APK_MIRROR%/}"; '
+        'if [ -n "${HTTPS_PROXY:-}${https_proxy:-}" ]; then '
+        'case "$mirror" in https://*) mirror="http://${mirror#https://}";; esac; '
+        'fi; '
+        f'sed -e "s|^https://[^/]*/alpine/|$mirror/|g" '
+        f'-e "s|^http://[^/]*/alpine/|$mirror/|g" {repo} > {repo}.tmp && mv {repo}.tmp {repo}; '
+        'elif [ -n "${HTTPS_PROXY:-}${https_proxy:-}" ]; then '
+        f'sed "s|^https://|http://|g" {repo} > {repo}.tmp && mv {repo}.tmp {repo}; '
+        'fi; '
+        'fi'
+    )
+
 
 def ca_bundle_check() -> str:
     """Shell that exits 0 when the image already has a CA bundle metacodes reads."""
