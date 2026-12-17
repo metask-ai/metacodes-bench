@@ -104,6 +104,13 @@ CORE_PILLAR_IDS = (
     "memory-learning",
     "multi-step-tools",
 )
+LONG_HORIZON_AGENT_TIMEOUT_MULTIPLIER = 2.0
+
+
+def agent_timeout_multiplier(suite: "Suite") -> float:
+    return LONG_HORIZON_AGENT_TIMEOUT_MULTIPLIER if suite.category == "long-horizon-coding" else 1.0
+
+
 CATEGORY_META = {
     "long-horizon-coding": {"scope": "agent-core", "collapsed": False, "included_in_agent_score": True},
     "security-injection": {"scope": "agent-core", "collapsed": False, "included_in_agent_score": True},

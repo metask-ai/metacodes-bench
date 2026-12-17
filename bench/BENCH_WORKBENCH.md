@@ -171,6 +171,12 @@ how it is scored, how many tasks), and so does the 对照榜 (`#/leaderboard`) p
 count, scope metadata and readiness; `GET /api/suite?id=<suite>` returns its task ids and
 default sample. The catalog is `bench/harbor/suites/__init__.py`.
 
+Each profile appears once per suite and model on `#/leaderboard`, scored on
+the same per-task latest results as its profile page, so a rerun replaces
+the invalid trials of the run before it. Agents on `long-horizon-coding`
+suites get twice each task's agent time limit (Harbor
+`--agent-timeout-multiplier 2`); verifier limits are unchanged.
+
 | Scope | Category | Suite id | Runner | Harbor 0.26 source | Tasks (cap per launch) |
 |---|---|---|---|---|---|
 | Agent 核心能力支柱 | 长程编码与终端工程 (`long-horizon-coding`) | `frontier-harness-eval-1.1` | harbor-registry | `-d frontier-harness-eval/frontier-harness-eval@v1.1.0` | 62 (62) |
@@ -2074,7 +2080,8 @@ the other features' flags, and only on an SSH executor whose entry sets
   reviewer seats (`--config-json`), while the verifier keeps its own.
 - **Budget and time**: `--budget-usd` follows the `difficulty` of the task's
   `task.toml` (easy $20, medium $40, hard $80, otherwise $40), and the trial
-  gets `--agent-timeout-multiplier 3`, recorded on the run as
+  gets three times its suite's agent time limit through
+  `--agent-timeout-multiplier`, recorded on the run as
   `agent_timeout_multiplier`. The cap is in metacodes' price estimate,
   not a provider bill; without the run's OpenRouter price (below) a model
   missing from metacodes' table is charged at the Sonnet fallback rates

@@ -630,6 +630,7 @@ class WorkbenchTest(unittest.TestCase):
         argv = json.loads((self.manager.jobs_dir / run['name'] / 'argv.json').read_text())
         self.assertIn('terminal-bench/fix-git', argv)
         self.assertEqual(argv[argv.index('-k') + 1], '2')
+        self.assertEqual(argv[argv.index('--agent-timeout-multiplier') + 1], '2.0')
         self.assertIn('TOKENJOY_API_KEY=${TOKENJOY_API_KEY}', argv)
         self.assertNotIn('private-test-value', json.dumps(argv))
         # Harbor (and so the task container) holds only the run's placeholder.

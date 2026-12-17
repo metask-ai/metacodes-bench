@@ -972,8 +972,9 @@ class RunManager:
                 record["profile_item"] = profile_item
             if features:
                 record["features"] = features
-            if TEAMWORK in features:
-                record["agent_timeout_multiplier"] = TEAMWORK_TIMEOUT_MULTIPLIER
+            agent_timeout = suites.agent_timeout_multiplier(suite) * (TEAMWORK_TIMEOUT_MULTIPLIER if TEAMWORK in features else 1)
+            if agent_timeout != 1:
+                record["agent_timeout_multiplier"] = agent_timeout
             if model_price:
                 record["model_price"] = model_price
             route = None
