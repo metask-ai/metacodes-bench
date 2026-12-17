@@ -223,18 +223,15 @@ def main():
                         page.wait_for_function("name => fetch('/api/job?name=' + name).then(r => r.ok)", arg=loose)
                         http.workbench.library.sync()
                         page.goto(f'http://127.0.0.1:{http.server_address[1]}/#/')
-                        page.locator('.ov-row').first.wait_for()
-                        for row in page.locator('.ov-row').all():
-                            assert row.evaluate(
-                                "el => [...el.querySelectorAll('.ov-tags .tag, .ov-tags .gate-pill')].every("
-                                "tag => tag.getBoundingClientRect().right <= el.getBoundingClientRect().right + 0.5)"), 'profile row tag overflow'
-                            assert row.evaluate('el => el.scrollWidth <= el.clientWidth + 0.5'), 'profile row horizontal overflow'
-                        for group in page.locator('.ov-model-group').all():
-                            assert group.locator('.table-scroll').count() == 0, 'overview model group should not scroll horizontally'
-                            assert group.evaluate('el => el.scrollWidth <= el.clientWidth + 0.5'), 'overview model group horizontal overflow'
+                        page.locator('.home-result').first.wait_for()
+                        assert page.get_by_role('button', name='诊断明细').count() == 0
+                        for row in page.locator('.home-lane-row').all():
+                            assert row.evaluate('el => el.scrollWidth <= el.clientWidth + 0.5'), 'agent row horizontal overflow'
                         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'desktop overview overflow'
-                        assert page.get_by_role('link', name=imported.name, exact=True).get_attribute('href') == '#/job/imported'
-                        page.get_by_role('link', name=loose, exact=True).click()
+                        assert page.get_by_text('独立评测记录').count() == 0
+                        for standalone in (imported.name, loose):
+                            assert page.get_by_role('link', name=standalone, exact=True).count() == 0
+                        page.goto(f'{base_url}/#/run/{loose}')
                         page.get_by_text('执行日志', exact=True).wait_for()
                         page.get_by_role('button', name='停止评测', exact=True).click()
                         assert wait_run(manager, loose)['status'] == 'cancelled'
