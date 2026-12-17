@@ -2680,6 +2680,17 @@ database snapshot. To check the restored files locally with AutoFA, run
 For discovery, use `autofa new --input ./exported/my-run` or set
 `source.local_folder` in the YAML file passed to `autofa run --config`.
 
+`bench/autofa/skills/harness/metacodes/` is an AutoFA harness reference pack
+for metacodes: its loop, configuration, provider handling, prompt and context,
+tools, output, trace files and failure candidates, pinned to the metacodes
+commit named in each file's Sources. AutoFA loads a pack only when the trial's
+agent name (`metacodes`) matches its directory name. Copy the directory into
+AutoFA's skills folder (`<AutoFA checkout>/skills/harness/`, or
+`~/.autofa/skills/harness/` for an installed AutoFA) so the bundled Codex,
+Pi and other packs stay available, or set `skills_dir` in `autofa.toml` to
+`bench/autofa/skills` to load only this one. Update the pack when the
+metacodes behavior it describes changes.
+
 Repeat `--task` or `--trial` to select any of the given names. With both filters,
 a trial must match both. A nested trial also accepts its job-relative path.
 Job-level files stay unchanged, so `result.json` still describes the original
