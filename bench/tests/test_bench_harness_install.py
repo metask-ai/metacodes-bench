@@ -240,6 +240,75 @@ class HarborInstallTest(unittest.TestCase):
         self.assertLess(index(other, "codex --version"), index(other, "readlink"))
         self.assertLess(index(other, "readlink"), index(other, "npm install -g @openai/codex@0.173.0"))
 
+    def test_pi_alpine_fallback_installs_via_apk_and_writes_nvm_shim(self):
+        from bench.tests.test_bench_profiles import harbor_python
+        python = harbor_python()
+        if not python or subprocess.run([python, "-c", "import harbor.agents.installed.pi"],
+                                        capture_output=True).returncode:
+            self.skipTest("Harbor is not installed")
+        probe = r'''
+import asyncio, json, tempfile
+from pathlib import Path
+from bench.harbor import harness_install
+from bench.harbor.harnesses import PiHarness
+
+harness_install.ROOT = Path(tempfile.mkdtemp())
+
+class Done:
+    def __init__(self, return_code=0, stdout="", stderr=""):
+        self.return_code, self.stdout, self.stderr = return_code, stdout, stderr
+
+class Container:
+    default_user = None
+    def __init__(self, manager):
+        self.manager, self.seen, self.pi_installed, self.node_installed = manager, [], False, False
+    async def exec(self, command, user=None, env=None, cwd=None, timeout_sec=None):
+        self.seen.append({"command": command, "user": user, "env": env})
+        if "for manager in apt-get dnf yum apk" in command:
+            return Done(0, self.manager)
+        if command.startswith("command -v "):
+            return Done(0 if self.node_installed else 1)
+        if "apk add" in command:
+            self.node_installed = True
+            return Done(0)
+        if "npm install -g" in command:
+            self.pi_installed = True
+            return Done(0)
+        if "pi --version" in command:
+            return Done(0, "1.8.0\n") if self.pi_installed else Done(127, "", "pi: not found")
+        return Done(0)
+    async def upload_file(self, source, target):
+        pass
+    async def upload_dir(self, source, target):
+        pass
+
+out = {}
+for manager in ("apk", "apt-get"):
+    logs = Path(tempfile.mkdtemp()) / "k6-task__abc" / "agent"
+    logs.mkdir(parents=True)
+    (logs.parent / "ca.pem").write_text("ca")
+    agent = PiHarness(logs_dir=logs, model_name="glm-5", version="1.8.0",
+                      metrics_proxy="https://172.17.0.1:9", metrics_ca=str(logs.parent / "ca.pem"))
+    container = Container(manager)
+    asyncio.run(agent.install(container))
+    out[manager] = container.seen
+print(json.dumps(out))
+'''
+        repo = str(Path(__file__).resolve().parents[2])
+        done = subprocess.run([python, "-c", probe], capture_output=True, text=True, cwd=repo,
+                              env={**os.environ, "PYTHONPATH": repo})
+        self.assertEqual(0, done.returncode, done.stderr[-2000:])
+        seen = json.loads(done.stdout.splitlines()[-1])
+        alpine_commands = [entry["command"] for entry in seen["apk"]]
+        self.assertTrue(any("/etc/apk/repositories" in c for c in alpine_commands))
+        self.assertTrue(any("apk add" in c and "nodejs" in c and "npm" in c for c in alpine_commands))
+        self.assertTrue(any("npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.8.0" in c
+                            for c in alpine_commands))
+        self.assertTrue(any(".nvm/nvm.sh" in c for c in alpine_commands))
+        self.assertFalse(any("nvm-sh/nvm" in c for c in alpine_commands))
+        debian_commands = [entry["command"] for entry in seen["apt-get"]]
+        self.assertTrue(any("nvm-sh/nvm" in c for c in debian_commands))
+
 
 if __name__ == "__main__":
     unittest.main()

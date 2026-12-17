@@ -238,6 +238,7 @@ PLACEHOLDER_PREFIX = "mcb-"
 # POST /v1/chat/completions only; the agent's placeholder is refused there.
 JUDGE_ROUTE = "bench-judge"
 JUDGE_TOKEN_ENV = "METACODES_BENCH_JUDGE_TOKEN"
+JUDGE_CA_ENV = "METACODES_BENCH_JUDGE_CA"
 # Inside the task container: the system CA bundle plus the relay's CA, copied
 # by MetacodesAgent.install. Python's openai/httpx client trusts certifi, not
 # the system bundle, unless SSL_CERT_FILE names a bundle.
@@ -278,6 +279,8 @@ def judge_argv(judge, relay_url):
               env["model"]: judge["model"]}
     if env.get("ca_file"):
         values[env["ca_file"]] = TRUST_BUNDLE
+    if env.get("ca_pem"):
+        values[env["ca_pem"]] = "${" + JUDGE_CA_ENV + "}"
     argv = []
     for name, value in values.items():
         if not isinstance(name, str) or not JUDGE_ENV_NAME.fullmatch(name):
@@ -292,13 +295,17 @@ def relay_wiring(relay_url=None, ca_path=None, judge=None, key_env=None):
         argv += ["--ak", "metrics_ca=" + str(ca_path)]
     if judge and relay_url:
         argv += judge_argv(judge, relay_url)
-    drop_env = {judge["env"][role] for role in ("api_key", "base_url", "model")} - {key_env} if judge else set()
+    drop_env = {judge["env"][role] for role in ("api_key", "base_url", "model", "ca_pem")
+                if role in judge["env"]} - {key_env} if judge else set()
 
     def apply_env(env):
         for name in drop_env:
             env.pop(name, None)
         if judge and ca_path:
-            env["SSL_CERT_FILE"] = str(host_trust_bundle(Path(ca_path)))
+            ca_file = Path(ca_path)
+            env["SSL_CERT_FILE"] = str(host_trust_bundle(ca_file))
+            if judge["env"].get("ca_pem"):
+                env[JUDGE_CA_ENV] = base64.b64encode(ca_file.read_bytes()).decode("ascii")
 
     return argv, apply_env
 

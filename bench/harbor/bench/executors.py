@@ -100,7 +100,7 @@ EGRESS_MODES = ("direct", "workbench")
 EGRESS_HELP = 'egress 只能是 "direct"、"workbench" 或 {"proxy": "http://主机:端口"}'
 
 GITHUB_MIRROR_URL = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/(https?://)?[A-Za-z0-9._~/+-]*)?$")
-CONTAINER_MIRRORS = ("apt", "pypi", "conda", "go", "rustup", "npm", "github", "hf")
+CONTAINER_MIRRORS = ("apt", "apk", "pypi", "conda", "go", "rustup", "npm", "github", "hf")
 APT_CACHE_PORT = 3142
 APT_CACHE_CONF = "/etc/apt/apt.conf.d/99metacodes-apt-cache"
 COMPOSE_OVERLAY = "mirrors.compose.json"
@@ -218,7 +218,7 @@ def gateway_overlay(overlay: Optional[Dict], route: Dict[str, str], services: Co
 
 
 def gateway_domains(mirrors: Dict[str, str]) -> List[str]:
-    hosts = (urlsplit(url).hostname for kind, url in sorted(mirrors.items()) if kind != "apt")
+    hosts = (urlsplit(url).hostname for kind, url in sorted(mirrors.items()) if kind not in ("apt", "apk"))
     return list(dict.fromkeys(host.lower() for host in hosts if host and not HOST_IP.fullmatch(host)))
 
 
@@ -260,6 +260,8 @@ def container_mirror_env(mirrors: Dict[str, str], cache_url: Optional[str] = Non
         if "pypi" in cached and "pypi" in download_cache_routes(mirrors):
             env["PIP_TRUSTED_HOST"] = urlsplit(cache_url).hostname or ""
         mirrors = cached_mirrors(mirrors, cache_url, cached)
+    if "apk" in mirrors:
+        env["APK_MIRROR"] = mirrors["apk"].rstrip("/")
     if "pypi" in mirrors:
         env.update(PIP_INDEX_URL=mirrors["pypi"], UV_DEFAULT_INDEX=mirrors["pypi"])
     if "conda" in mirrors:

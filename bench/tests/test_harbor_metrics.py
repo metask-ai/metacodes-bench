@@ -12,10 +12,11 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import base64
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from bench.harbor.profiling import (HOST_TRUST_BUNDLE, JUDGE_TOKEN_ENV, TRUST_BUNDLE, StreamMetrics,
+from bench.harbor.profiling import (HOST_TRUST_BUNDLE, JUDGE_CA_ENV, JUDGE_TOKEN_ENV, TRUST_BUNDLE, StreamMetrics,
                                     TimingRelay, relay_wiring, routed_config, usage_values)
 from bench.harbor.smoke import harbor_command
 from bench.harbor.bench import data
@@ -67,6 +68,20 @@ class RelayWiringTest(unittest.TestCase):
             self.assertEqual(env, {'AGENT_KEY': 'mcb-agent', JUDGE_TOKEN_ENV: 'mcb-judge',
                                    'SSL_CERT_FILE': str(bundle)})
             self.assertTrue(bundle.read_text().endswith('\ntest-relay-ca'))
+
+    def test_judge_ca_pem_passes_base64_ca_via_template_and_drops_host_value(self):
+        judge = {'model': 'echo', 'env': {'api_key': 'JUDGE_API_KEY', 'base_url': 'JUDGE_BASE_URL',
+                                          'model': 'JUDGE_MODEL', 'ca_pem': 'JUDGE_CA_PEM'}}
+        with tempfile.TemporaryDirectory() as directory:
+            ca = Path(directory) / 'ca.pem'
+            ca.write_text('-----BEGIN CERTIFICATE-----\ntest-relay-ca\n-----END CERTIFICATE-----\n')
+            argv, apply_env = relay_wiring('https://relay.example/', ca, judge, 'AGENT_KEY')
+            env = {'JUDGE_CA_PEM': 'stale-host-ca', 'AGENT_KEY': 'mcb-agent', JUDGE_TOKEN_ENV: 'mcb-judge'}
+            apply_env(env)
+            self.assertIn('JUDGE_CA_PEM=${' + JUDGE_CA_ENV + '}', argv)
+            self.assertNotIn('SSL_CERT_FILE=' + TRUST_BUNDLE, argv)
+            self.assertNotIn('JUDGE_CA_PEM', env)
+            self.assertEqual(base64.b64decode(env[JUDGE_CA_ENV]), ca.read_bytes())
 
     def test_each_judge_variable_preserves_a_shared_agent_key(self):
         judge = {'model': 'echo', 'env': {'api_key': 'OPENAI_API_KEY', 'base_url': 'OPENAI_BASE_URL',

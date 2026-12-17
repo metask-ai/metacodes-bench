@@ -1,16 +1,31 @@
+import base64
 import http.client
 import json
 import os
 import re
+import ssl
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 
+def _ssl_context():
+    context = ssl.create_default_context()
+    ca = os.environ.get("JUDGE_CA_PEM", "").strip()
+    if ca:
+        pem = ca if "BEGIN CERTIFICATE" in ca else base64.b64decode(ca).decode("ascii")
+        context.load_verify_locations(cadata=pem)
+    return context
+
+
 def vote(request):
     endpoint = urlsplit(os.environ["JUDGE_BASE_URL"])
-    connection_type = {"http": http.client.HTTPConnection, "https": http.client.HTTPSConnection}[endpoint.scheme]
-    conn = connection_type(endpoint.hostname, endpoint.port, timeout=180)
+    if endpoint.scheme == "https":
+        conn = http.client.HTTPSConnection(endpoint.hostname, endpoint.port, timeout=180, context=_ssl_context())
+    elif endpoint.scheme == "http":
+        conn = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=180)
+    else:
+        raise ValueError(f"unsupported judge scheme: {endpoint.scheme}")
     try:
         conn.request("POST", endpoint.path.rstrip("/") + "/chat/completions", json.dumps(request),
                      {"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["JUDGE_API_KEY"]})

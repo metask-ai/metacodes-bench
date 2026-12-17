@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shlex
 from typing import Any, Mapping, Optional, Tuple
 
 from harbor.agents.installed.claude_code import ClaudeCode
@@ -12,7 +13,7 @@ from harbor.models.agent.context import AgentContext
 from bench.harbor import command as cmd
 from bench.harbor import harness_install
 from bench.harbor.bench.prices import compute_cost
-from bench.harbor.metacodes_agent import ensure_ca_bundle, trust_relay
+from bench.harbor.metacodes_agent import ensure_ca_bundle, prepare_alpine_apk, trust_relay
 from bench.harbor.profiling import TRUST_BUNDLE
 
 
@@ -53,7 +54,11 @@ class RelayRouted:
     def _env_sources(self) -> Tuple[Mapping[str, str], ...]:
         return (self._resolved_env_vars, self._extra_env)
 
+    async def _install_fallback(self, environment: BaseEnvironment) -> None:
+        await super().install(environment)
+
     async def install(self, environment: BaseEnvironment) -> None:
+        await prepare_alpine_apk(self, environment)
         await ensure_ca_bundle(self, environment)
         await trust_relay(self, environment, self._metrics_ca)
         spec = harness_install.harness(self.harness, self._version)
@@ -61,7 +66,7 @@ class RelayRouted:
             if not self.mcp_servers and await self.is_requested_version_installed(environment):
                 return
             await harness_install.withdraw(self, environment)
-        await super().install(environment)
+        await self._install_fallback(environment)
 
     def populate_context_post_run(self, context: AgentContext) -> None:
         super().populate_context_post_run(context)
@@ -141,3 +146,26 @@ class PiHarness(RelayRouted, Pi):
                 for model in provider["models"]:
                     model["maxTokens"] = self._max_tokens
         return models
+
+    async def _install_fallback(self, environment: BaseEnvironment) -> None:
+        if self.mcp_servers or await self._get_system_package_manager(environment) != "apk":
+            await super()._install_fallback(environment)
+            return
+        if await self.is_requested_version_installed(environment):
+            return
+        await self.ensure_system_dependencies(environment, ("curl", "nodejs", "npm"))
+        version_spec = f"@{self._version}" if self._version else "@latest"
+        package_name = self._package_name()
+        await self.exec_as_root(
+            environment,
+            command=f"npm install -g --ignore-scripts {shlex.quote(package_name + version_spec)}",
+            env={"NODE_EXTRA_CA_CERTS": TRUST_BUNDLE},
+        )
+        await self.exec_as_agent(
+            environment,
+            command=(
+                f'[ -e "$HOME/.nvm/nvm.sh" ] || {{ mkdir -p "$HOME/.nvm" && '
+                f'echo {shlex.quote(harness_install.NVM_SHIM)} > "$HOME/.nvm/nvm.sh"; }} && '
+                ". ~/.nvm/nvm.sh && pi --version"
+            ),
+        )

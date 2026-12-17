@@ -233,6 +233,46 @@ class CaBundleTest(unittest.TestCase):
             done = subprocess.run([BASH, "-c", cmd.trust_relay_ca(str(ca), str(root / "t.pem"), bundles=(str(absent),))])
             self.assertNotEqual(done.returncode, 0)
 
+    @unittest.skipIf(BASH is None or not POSIX, "needs a POSIX shell")
+    def test_alpine_apk_setup_rewrites_https_and_applies_mirror(self):
+        from bench.harbor.bench import executors
+
+        initial = (
+            "https://dl-cdn.alpinelinux.org/alpine/v3.22/main\n"
+            "https://dl-cdn.alpinelinux.org/alpine/v3.22/community\n"
+            "#https://dl-cdn.alpinelinux.org/alpine/edge/testing\n"
+        )
+        cases = [
+            ({}, initial),
+            ({"HTTPS_PROXY": "http://metacodes-gateway:3128"},
+             "http://dl-cdn.alpinelinux.org/alpine/v3.22/main\n"
+             "http://dl-cdn.alpinelinux.org/alpine/v3.22/community\n"
+             "#https://dl-cdn.alpinelinux.org/alpine/edge/testing\n"),
+            ({"APK_MIRROR": "http://mirrors.aliyun.com/alpine/", "HTTPS_PROXY": "http://metacodes-gateway:3128"},
+             "http://mirrors.aliyun.com/alpine/v3.22/main\n"
+             "http://mirrors.aliyun.com/alpine/v3.22/community\n"
+             "#https://dl-cdn.alpinelinux.org/alpine/edge/testing\n"),
+            ({"APK_MIRROR": "https://mirrors.tuna.tsinghua.edu.cn/alpine", "HTTPS_PROXY": "http://metacodes-gateway:3128"},
+             "http://mirrors.tuna.tsinghua.edu.cn/alpine/v3.22/main\n"
+             "http://mirrors.tuna.tsinghua.edu.cn/alpine/v3.22/community\n"
+             "#https://dl-cdn.alpinelinux.org/alpine/edge/testing\n"),
+        ]
+        for extra_env, expected in cases:
+            with self.subTest(env=extra_env), tempfile.TemporaryDirectory() as temp:
+                repos = Path(temp) / "repositories"
+                repos.write_text(initial, encoding="utf-8")
+                env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **extra_env}
+                done = subprocess.run([BASH, "-c", cmd.alpine_apk_setup_command(str(repos))],
+                                      env=env, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(repos.read_text(encoding="utf-8"), expected)
+
+        relay = executors.parse({"name": "relay", "kind": "ssh", "host": "h",
+                                 "container_mirrors": {"apk": "http://mirrors.aliyun.com/alpine/"}})
+        self.assertEqual(relay.compose_overlay()["services"]["main"]["environment"],
+                         {"APK_MIRROR": "http://mirrors.aliyun.com/alpine"})
+        self.assertEqual(executors.gateway_domains(dict(relay.container_mirrors)), [])
+
 
 # A stand-in metacodes: records argv, stdin and environment, writes a session
 # transcript under --state-dir, emits one NDJSON result and a line on stderr,

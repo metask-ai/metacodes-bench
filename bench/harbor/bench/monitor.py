@@ -36,7 +36,7 @@ SOURCES = (
     ("huggingface", "Hugging Face", "https://huggingface.co/robots.txt"),
     ("astral", "astral.sh（uv 安装脚本）", "https://astral.sh/uv/install.sh"),
 )
-CONTAINER_LABELS = {"apt": "apt", "pypi": "PyPI", "conda": "conda", "go": "Go 模块", "rustup": "rustup",
+CONTAINER_LABELS = {"apt": "apt", "apk": "apk", "pypi": "PyPI", "conda": "conda", "go": "Go 模块", "rustup": "rustup",
                     "npm": "npm", "github": "GitHub Releases", "hf": "Hugging Face"}
 SSH_ERRORS = {"nossh": "工作台机器上没有 ssh 命令", "timeout": f"{PROBE_TIMEOUT} 秒内没有返回"}
 
