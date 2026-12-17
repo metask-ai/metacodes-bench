@@ -834,6 +834,135 @@ class CliTest(StoreCase):
             code = cli.main(["--state-dir", str(self.temp / "state"), *argv])
         return code, output.getvalue()
 
+    def test_export_round_trip_and_batched_blobs(self):
+        build_fixture(self.root)
+        source = self.sqlite("state/bench/bench.sqlite3")
+        ingest.ingest_root(source, self.root)
+        out = self.temp / "exported"
+        names = ["glm-pilot", "metrics-job", "qwen-pilot"]
+        args = [arg for name in names for arg in ("--job", name)]
+        with patch.object(ingest, "BATCH_BYTES", 512), patch.object(ingest, "get_blobs", wraps=ingest.get_blobs) as fetch:
+            code, output = self.bench("db", "export", *args, "--out", str(out), "--json")
+        self.assertEqual(code, 0, output)
+        self.assertGreater(fetch.call_count, len(names))
+        reports = []
+        for name in names:
+            files = ingest.scan(self.root / name)
+            restored = ingest.scan(out / name)
+            self.assertEqual(files.keys(), restored.keys())
+            for path, (stat, original) in files.items():
+                self.assertEqual(restored[path][0], stat, path)
+                self.assertEqual(restored[path][1].read_bytes(), original.read_bytes(), path)
+            reports.append({"job": name, "trials": len(ingest.trial_locations(files)), "files": len(files),
+                            "bytes": sum(stat.size for stat, _ in files.values()), "oversize": []})
+        self.assertEqual(json.loads(output), {"out": str(out.resolve()), "jobs": reports})
+        copy = self.sqlite("copy.sqlite3")
+        ingest.ingest_root(copy, out)
+        for table in ("files", "blobs"):
+            self.assertEqual(table_dump(copy)[table], table_dump(source)[table])
+
+    def test_export_filters_replace_and_store_override(self):
+        job = _job(self.root, "run", "model", planned=3)
+        for name in ("a__1", "a__2", "b__1"):
+            _trial(job, name, reward=1)
+            _write(job / ".bench-metrics" / (name + ".jsonl"), "{}")
+        store = self.sqlite()
+        ingest.ingest_job(store, job)
+        config = self.temp / "state/bench/workbench.json"
+        atomic_json(config, {"store": store_config.SqliteConfig(self.temp / "default.db").to_json()})
+        before = config.read_bytes()
+        out = self.temp / "out"
+        args = ("db", "export", "--store-sqlite", str(store.config.path), "--job", job.name, "--out", str(out))
+        self.assertEqual(self.bench(*args, "--task", "a")[0], 0)
+        target = out / job.name
+        self.assertEqual(ingest.trial_locations(ingest.scan(target)), ["a__1", "a__2"])
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertEqual(self.bench(*args)[0], 1)
+        self.assertIn("--replace", errors.getvalue())
+        code, output = self.bench(*args, "--replace", "--task", "b", "--task", "a",
+                                  "--trial", "b__1", "--trial", "a__2", "--json")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(json.loads(output)["jobs"][0]["trials"], 2)
+        self.assertEqual(set(ingest.scan(target)), {p for p in ingest.scan(job) if "a__1" not in p})
+        for path in ingest.JOB_FILES:
+            self.assertEqual((target / path).read_bytes(), (job / path).read_bytes())
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_export_invalid_arguments_and_unsafe_file_keep_previous_directory(self):
+        job = _job(self.root, "run", "model", planned=0)
+        store = self.sqlite("state/bench/bench.sqlite3")
+        ingest.ingest_job(store, job)
+        out = self.temp / "out"
+        target = out / job.name
+        _write(target / "original", "keep")
+        with store.transaction() as tx:
+            tx.execute("UPDATE files SET relpath = ? WHERE relpath = 'result.json'", ("../../../escaped",))
+        for args, message in [
+            (["--out", str(out)], "--job"),
+            (["--job", "run"], "--out"),
+            (["--out", str(out), "--job", "../run"], "无效"),
+            (["--out", str(out), "--job", "run", "--job", "absent"], "absent"),
+            (["--out", str(out), "--job", "run"], "unsafe path"),
+        ]:
+            errors = io.StringIO()
+            with self.subTest(args=args), contextlib.redirect_stderr(errors):
+                self.assertEqual(self.bench("db", "export", "--replace", *args)[0], 1)
+                self.assertIn(message, errors.getvalue())
+                self.assertEqual((target / "original").read_bytes(), b"keep")
+                self.assertEqual(list(out.iterdir()), [target])
+                self.assertFalse((self.temp / "escaped").exists())
+
+    def test_export_restores_previous_job_if_rename_fails(self):
+        job = _job(self.root, "run", "model", planned=0)
+        ingest.ingest_job(self.sqlite("state/bench/bench.sqlite3"), job)
+        out = self.temp / "out"
+        target = out / job.name
+        _write(target / "original", "keep")
+        rename = Path.rename
+
+        def fail_publish(path, destination):
+            if path.parent.name.startswith(".bench-export-"):
+                raise OSError("publish failed")
+            return rename(path, destination)
+
+        errors = io.StringIO()
+        with patch.object(Path, "rename", fail_publish), contextlib.redirect_stderr(errors):
+            code, _ = self.bench("db", "export", "--job", "run", "--out", str(out), "--replace")
+        self.assertEqual(code, 1)
+        self.assertIn("publish failed", errors.getvalue())
+        self.assertEqual((target / "original").read_bytes(), b"keep")
+        self.assertEqual(list(out.iterdir()), [target])
+
+    def test_export_warns_about_sparse_and_missing_tails(self):
+        job = _job(self.root, "big", "model", planned=0)
+        size = ingest.OVERSIZE_TAIL_BYTES
+        for name in ("log", "legacy"):
+            (job / name).write_bytes(b"prefix" + b"x" * size)
+        store = self.sqlite("state/bench/bench.sqlite3")
+        with patch.object(ingest, "MAX_FILE_BYTES", size):
+            ingest.ingest_job(store, job)
+        with store.transaction() as tx:
+            tx.execute("UPDATE files SET tail_sha256 = NULL WHERE relpath = 'legacy'")
+        out = self.temp / "out"
+        args = ("db", "export", "--job", "big", "--out", str(out))
+        code, output = self.bench(*args, "--json")
+        self.assertEqual(code, 0, output)
+        report = json.loads(output)["jobs"][0]
+        self.assertEqual(report["oversize"], [
+            {"path": "legacy", "state": "oversize", "action": "skipped"},
+            {"path": "log", "state": "oversize", "action": "sparse_tail"}])
+        self.assertFalse((out / "big/legacy").exists())
+        self.assertEqual((out / "big/log").read_bytes(), bytes(6) + b"x" * size)
+        restored = ingest.scan(out / "big")
+        self.assertEqual(report["files"], len(restored))
+        self.assertEqual(report["bytes"], sum(stat.size for stat, _ in restored.values()))
+        code, output = self.bench(*args, "--replace")
+        self.assertEqual(code, 0)
+        for text in (str(out.resolve()), "big", "0 个 trial", "3 个文件", str(report["bytes"]),
+                     "legacy (oversize)", "已跳过", "log (oversize)", "仅还原末尾"):
+            self.assertIn(text, output)
+
     def test_worker_list_reads_its_original_jobs_without_manager_receipts(self):
         job = _job(self.root, "worker-run", "model", planned=1)
         _trial(job, "task__one", reward=1)
@@ -1539,6 +1668,25 @@ class PostgresTest(StoreCase):
         store = Store(store_config.PostgresConfig(pg_dsn_with_schema(PG_DSN, name)))
         self.addCleanup(store.close)
         return store
+
+    def test_export_postgres_override_keeps_workbench_config(self):
+        store = self.pg()
+        job = _job(self.root, "run", "model", planned=2)
+        _trial(job, "a__1", reward=1, steps=[{"step_id": 1, "source": "user", "message": "hello"}])
+        _trial(job, "b__1", reward=0)
+        ingest.ingest_job(store, job)
+        config = self.temp / "state/bench/workbench.json"
+        atomic_json(config, {"store": store_config.SqliteConfig(self.temp / "default.db").to_json()})
+        before = config.read_bytes()
+        out = self.temp / "out"
+        with redirect_stdout(io.StringIO()):
+            code = cli.main(["--state-dir", str(self.temp / "state"), "db", "export", "--store-postgres",
+                             store.config.dsn, "--job", "run", "--task", "a", "--out", str(out)])
+        self.assertEqual(code, 0)
+        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual(ingest.trial_locations(ingest.scan(out / job.name)), ["a__1"])
+        path = Path("a__1/agent/trajectory.json")
+        self.assertEqual((out / job.name / path).read_bytes(), (job / path).read_bytes())
 
     def test_sqlite_to_postgres_and_back_preserves_every_view(self):
         frozen_time(self)

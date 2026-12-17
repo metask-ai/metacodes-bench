@@ -1,12 +1,14 @@
-"""`metacodes-bench db status | import | migrate`."""
+"""`metacodes-bench db status | import | export | migrate`."""
 from __future__ import annotations
 
 import json
+from argparse import Namespace
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from bench.harbor.store import config as store_config
-from bench.harbor.store import ingest, migrate as migration
+from bench.harbor.store import export, ingest, migrate as migration
 from bench.harbor.store.backend import Store
 
 
@@ -56,6 +58,25 @@ def import_dirs(active: store_config.StoreConfig, roots: List[Path], verify: boo
     return 0
 
 
+def export_jobs(active: store_config.StoreConfig, jobs: List[str], tasks: List[str], trials: List[str],
+                out: Optional[Path], replace: bool, as_json: bool) -> int:
+    if not jobs:
+        raise ValueError("bench db export 需要 --job，可重复")
+    if out is None:
+        raise ValueError("bench db export 需要 --out <DIR>")
+    out = out.expanduser().resolve()
+    with closing(Store(active)) as store:
+        reports = export.export_jobs(store, out, jobs, tasks, trials, replace)
+    lines = [f"导出目录：{out}"]
+    for report in reports:
+        lines.append("{job}：{trials} 个 trial，{files} 个文件，{bytes} 字节".format(**report))
+        for warning in report["oversize"]:
+            action = "仅还原末尾，其余为零" if warning["action"] == "sparse_tail" else "无末尾数据，已跳过"
+            lines.append(f"  警告：{warning['path']} (oversize)，{action}")
+    _print({"out": str(out), "jobs": reports}, as_json, lines)
+    return 0
+
+
 def migrate(active: store_config.StoreConfig, target: store_config.StoreConfig, as_json: bool,
             switch: bool, config_path: Path, settings: Dict[str, Any], save) -> int:
     source = Store(active)
@@ -81,16 +102,17 @@ def migrate(active: store_config.StoreConfig, target: store_config.StoreConfig, 
     return 0
 
 
-def run(command: Optional[str], *, active: store_config.StoreConfig, jobs_dirs: List[Path], target: Optional[str],
-        password_env: Optional[str], switch: bool, verify: bool, as_json: bool, config_path: Path,
-        settings: Dict[str, Any], save) -> int:
-    if command == "status":
-        return status(active, as_json)
-    if command == "import":
-        return import_dirs(active, jobs_dirs, verify, as_json)
-    if command == "migrate":
-        if not target:
+def run(args: Namespace, *, active: store_config.StoreConfig, config_path: Path, settings: Dict[str, Any], save) -> int:
+    if args.db_command == "status":
+        return status(active, args.json)
+    if args.db_command == "import":
+        root = args.jobs_dir.expanduser() if args.jobs_dir else Path(settings.get("jobs_dir") or config_path.parent / "jobs")
+        return import_dirs(active, [root.resolve()], args.verify, args.json)
+    if args.db_command == "export":
+        return export_jobs(active, args.job, args.task, args.trial, args.out, args.replace, args.json)
+    if args.db_command == "migrate":
+        if not args.to:
             raise ValueError("bench db migrate 需要 --to <SQLite 路径 | postgresql://...>")
-        return migrate(active, store_config.from_target(target, password_env), as_json, switch,
+        return migrate(active, store_config.from_target(args.to, args.password_env), args.json, args.switch,
                        config_path, settings, save)
-    raise ValueError("bench db 需要子命令：status、import 或 migrate")
+    raise ValueError("bench db 需要子命令：status、import、export 或 migrate")

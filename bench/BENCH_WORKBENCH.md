@@ -116,6 +116,7 @@ metacodes-bench list --json             # previous jobs and results
 metacodes-bench stop                    # stop HTTP service; workers continue
 metacodes-bench setup [--executor NAME] [--dry-run] [--json]   # install what is missing
 metacodes-bench db status               # evaluation database: SQLite or PostgreSQL
+metacodes-bench db export --job my-run --out ./exported
 metacodes-bench run --task fix-git --task cancel-async-tasks --wait
 metacodes-bench run --suite aime-2025 --wait          # the suite's default sample
 metacodes-bench run --suite terminal-bench-2.0 --task fix-git
@@ -2661,6 +2662,9 @@ match the live files.
 ```sh
 metacodes-bench db status                       # backend, schema, row counts
 metacodes-bench db import --jobs-dir ~/harbor-runs   # add historical jobs
+metacodes-bench db export --job my-run --job other-run --out ./exported --json
+metacodes-bench db export --store-postgres postgresql://bench@db:5432/bench \
+  --store-password-env BENCH_PG_PASSWORD --job my-run --task kv-store --out ./subset
 metacodes-bench db migrate --to postgresql://bench@db:5432/bench \
   --password-env BENCH_PG_PASSWORD --switch
 metacodes-bench db migrate --to ~/bench-copy.sqlite3   # PostgreSQL -> SQLite
@@ -2669,6 +2673,25 @@ metacodes-bench db migrate --to ~/bench-copy.sqlite3   # PostgreSQL -> SQLite
 `db import` does not change the workbench's configured jobs directory. A
 job name that is already stored from another existing directory is skipped.
 `--verify` re-reads every file by content.
+
+`db export` restores each named Harbor job to `<out>/<job>` from a single
+database snapshot. To check the restored files locally with AutoFA, run
+`autofa preflight cheating --input ./exported/my-run --screen-only`.
+For discovery, use `autofa new --input ./exported/my-run` or set
+`source.local_folder` in the YAML file passed to `autofa run --config`.
+
+Repeat `--task` or `--trial` to select any of the given names. With both filters,
+a trial must match both. A nested trial also accepts its job-relative path.
+Job-level files stay unchanged, so `result.json` still describes the original
+job even when no trials match. Export stages all jobs first. Existing job
+directories require `--replace`, which replaces each whole directory, removing
+any old files. Symlinks and non-directory targets are refused.
+
+The summary (`--json` for `out` and a `jobs` array) reports trials, files,
+logical bytes and `oversize` warnings per job. A `sparse_tail` file has its
+original size and modification time but only the saved tail contains real
+data. Earlier bytes read as zeros. A legacy file with no saved tail is
+`skipped` and excluded from file and byte counts.
 
 `db migrate` copies everything from the active database to the target, in
 either direction. It reads the source in one snapshot, used for the copy and
@@ -2692,7 +2715,8 @@ a running service that uses a different database.
 
 Choose the database directly with `--store-sqlite PATH` or
 `--store-postgres DSN [--store-password-env NAME]`, on any `metacodes-bench`
-command. Each is saved in `workbench.json` as follows:
+command. For `db export` these options apply only to that invocation.
+Other `db` commands save the selection in `workbench.json` as follows:
 
 ```json
 {"store": {"backend": "sqlite", "path": "/abs/bench.sqlite3"}}

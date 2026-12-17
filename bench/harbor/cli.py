@@ -273,6 +273,7 @@ def monitor_command(args, root, cfg, jobs_dir, client):
     return 1 if value.get("error") else 0
 
 
+DB_COMMANDS = ["status", "import", "export", "migrate"]
 PROVIDER_COMMANDS = ["add", "list", "remove", "probe"]
 
 
@@ -504,8 +505,8 @@ def main(argv=None):
     parser.add_argument("action", nargs="?", default="open",
                         choices=["open", "info", "list", "run", "stop", "prepare", "pull", "setup", "db", "sync", "provider",
                                  "build", "monitor", "share", "trace", "score-primary", "import-primary"])
-    parser.add_argument("db_command", nargs="?", choices=["status", "import", "migrate"] + PROVIDER_COMMANDS,
-                        help="bench db 的子命令（status、import、migrate）或 bench provider 的子命令（add、list、remove、probe）")
+    parser.add_argument("db_command", nargs="?", choices=DB_COMMANDS + PROVIDER_COMMANDS,
+                        help="bench db 的子命令（status、import、export、migrate）或 bench provider 的子命令（add、list、remove、probe）")
     parser.add_argument("--state-dir", type=Path, help="metacodes 状态目录（默认 $METACODES_HOME，否则 ~/.metacodes）；工作台数据在其下的 bench/")
     parser.add_argument("--metacodes", help="本机的 metacodes 可执行文件，用于页面登录和选择对应版本的 Linux 发行包；记入 workbench.json，之后不必再传")
     parser.add_argument("--url", default=os.environ.get("METACODES_BENCH_URL"), help="连接已有工作台（例如 devbox）")
@@ -525,9 +526,9 @@ def main(argv=None):
     parser.add_argument("--no-open", action="store_true", help="仅输出链接，不打开浏览器")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--suite", help="评测集 id（bench info 列出；默认 " + suites.DEFAULT_SUITE + "）")
-    parser.add_argument("--task", action="append", default=[], help="运行的任务名，可重复；省略时运行该评测集的推荐样例；trace：只看这些任务")
-    parser.add_argument("--job", action="append", default=[], help="trace：作业名，可重复")
-    parser.add_argument("--trial", action="append", default=[], help="trace：只看这些 trial，可重复")
+    parser.add_argument("--task", action="append", default=[], help="运行的任务名，可重复；省略时运行该评测集的推荐样例；trace 和 db export：只看这些任务")
+    parser.add_argument("--job", action="append", default=[], help="trace 和 db export：作业名，可重复")
+    parser.add_argument("--trial", action="append", default=[], help="trace 和 db export：只看这些 trial，可重复")
     parser.add_argument("--explain", nargs="?", const="", metavar="MODEL",
                         help="trace：把卡片交给本机 metacodes 分析（不调用工具），可指定模型")
     parser.add_argument("--dataset", action="append", default=[], metavar="SUITE=DIR",
@@ -539,6 +540,7 @@ def main(argv=None):
     parser.add_argument("--store-sqlite", help="评测数据库使用该 SQLite 文件")
     parser.add_argument("--store-postgres", metavar="DSN", help="评测数据库使用 PostgreSQL（DSN 不含密码）")
     parser.add_argument("--store-password-env", metavar="NAME", help="PostgreSQL 密码所在的环境变量名")
+    parser.add_argument("--out", type=Path, metavar="DIR", help="db export：将 Harbor 作业写到 DIR/<job>，不保存本次数据库选择")
     parser.add_argument("--to", metavar="TARGET", help="bench db migrate 的目标：SQLite 路径或 postgresql:// DSN")
     parser.add_argument("--password-env", metavar="NAME", help="迁移目标 PostgreSQL 密码所在的环境变量名")
     parser.add_argument("--switch", action="store_true", help="迁移校验后切换工作台到目标数据库")
@@ -559,11 +561,11 @@ def main(argv=None):
                         help="provider add：Key 放在哪个请求头（默认 Anthropic 用 x-api-key，其余 bearer）")
     parser.add_argument("--provider-model", action="append", default=[], metavar="MODEL",
                         help="provider add：模型名，可重复；省略时读取该地址的 /models")
-    parser.add_argument("--replace", action="store_true", help="provider add：覆盖同名 Provider（不填 Key 时沿用已保存的）")
+    parser.add_argument("--replace", action="store_true", help="db export：替换已有作业目录；provider add：覆盖同名 Provider（不填 Key 时沿用已保存的）")
     parser.add_argument("--probe", action="store_true", help="provider add：导入后立即探测第一个模型")
     args = parser.parse_args(argv)
-    if args.action == "db" and args.db_command not in ("status", "import", "migrate"):
-        parser.error("bench db 需要子命令 status、import 或 migrate")
+    if args.action == "db" and args.db_command not in DB_COMMANDS:
+        parser.error("bench db 需要子命令 status、import、export 或 migrate")
     if args.action == "provider" and args.db_command not in PROVIDER_COMMANDS:
         parser.error("bench provider 需要子命令 add、list、remove 或 probe")
     if args.action not in ("db", "provider") and args.db_command is not None:
@@ -610,13 +612,9 @@ def main(argv=None):
         store = store_config.for_workbench(cfg, config)
         if args.action == "db":
             from bench.harbor.store import commands
-            if args.store_sqlite or args.store_postgres:
+            if args.db_command != "export" and (args.store_sqlite or args.store_postgres):
                 atomic_json(config, cfg)
-            jobs_dirs = [args.jobs_dir.expanduser().resolve()] if args.jobs_dir else [
-                Path(cfg.get("jobs_dir") or root / "jobs").resolve()]
-            return commands.run(args.db_command, active=store, jobs_dirs=jobs_dirs, target=args.to,
-                                password_env=args.password_env, switch=args.switch, verify=args.verify,
-                                as_json=args.json, config_path=config, settings=cfg, save=atomic_json)
+            return commands.run(args, active=store, config_path=config, settings=cfg, save=atomic_json)
         if args.action == "provider":
             # Local to this machine's workbench state, like setup; a running
             # service sees the change on its next catalog read.
