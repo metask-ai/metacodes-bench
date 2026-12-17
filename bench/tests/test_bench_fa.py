@@ -1,10 +1,22 @@
+import contextlib
+import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import yaml
 
 from bench.harbor.bench import triage
-from bench.harbor.fa import classify, cli, runner
+from bench.harbor.bench.runner import atomic_json
+from bench.harbor.fa import classify, cli, discover, runner
+from bench.tests.posix_only import POSIX
+
+AUTOFA_RUN = Path(__file__).resolve().parent / "fixtures" / "autofa_run"
+CUT_OFF = "run_cut_off_with_deliverable_unfinished"
+REQUIREMENT_GAP = "ships_with_self_reported_requirement_gap"
 
 
 def run(task, status, attempt):
@@ -51,8 +63,179 @@ class FaRunnerTest(unittest.TestCase):
         self.assertEqual(runner.select_trials(VIEW, "flaky", [], None, failed_only=True),
                          {"tasks": ["flaky", "wobbly"], "trials": ["flaky__2", "flaky__3", "wobbly__1"]})
 
-    def test_unimplemented_modes_fail_clearly(self):
-        self.assertEqual(cli.main(["discover", "--job", "job"]), 2)
+
+def analysis(fa_dir, analysis_id, mode, status, finished_at, run_dir=None):
+    atomic_json(fa_dir / analysis_id / "analysis.json", {
+        "id": analysis_id, "mode": mode, "status": status, "finished_at": finished_at,
+        "autofa_run_dir": str(run_dir or f"/runs/{analysis_id}")})
+
+
+def write_trial(job_dir, trial, reward, steps):
+    """A Harbor trial as `db export` materializes it, cut down to what AutoFA and the triage row read."""
+    atomic_json(job_dir / trial / "config.json", {"trial_name": trial})
+    atomic_json(job_dir / trial / "result.json", {
+        "task_name": "terminal-bench/layout", "trial_name": trial, "verifier_result": {"rewards": {"reward": reward}},
+        "started_at": "2026-12-10T10:00:00Z", "finished_at": "2026-12-10T11:00:00Z"})
+    atomic_json(job_dir / trial / "agent" / "trajectory.json", {
+        "schema_version": "ATIF-v1.8", "session_id": trial,
+        "agent": {"name": "metacodes", "version": "0", "model_name": "model"}, "steps": steps})
+    (job_dir / trial / "verifier").mkdir()
+    (job_dir / trial / "verifier" / "reward.txt").write_text(str(reward), encoding="utf-8")
+
+
+def export_two_trials(job, group, tasks, limit, *, store, jobs_dir, out):
+    work = [{"step_id": 1, "source": "user", "message": "Write /app/output/config.json."},
+            {"step_id": 2, "source": "agent", "model_name": "model", "message": "", "tool_calls": [
+                {"tool_call_id": "call_1", "function_name": "Bash", "arguments": {"command": "python solve.py"}}],
+             "observation": {"results": [{"source_call_id": "call_1", "content": "TOTAL mismatch 91636"}]}}]
+    closing = {"step_id": 3, "source": "agent", "model_name": "model", "message": "Done. The config is written."}
+    atomic_json(out / job / "config.json", {"job_name": job, "jobs_dir": "jobs"})
+    write_trial(out / job, "layout__cutoff", 0, work)
+    write_trial(out / job, "layout__done", 1, work + [closing])
+    return {"dir": out / job, "tasks": ["layout"], "trials": ["layout__cutoff", "layout__done"]}
+
+
+class FaDiscoverTest(unittest.TestCase):
+    def setUp(self):
+        self.library = json.loads((AUTOFA_RUN / "library.json").read_text(encoding="utf-8"))
+        self.trials = {f"unknown|unknown|{trial}|0": trial for trial in (
+            "layout-config-recreation2__oPYUqmW", "lake-temp-glm__ekwh6t9", "biped-contact-dynamics__gfgj2N8",
+            "sound-change-cascade__uFnvvPN", "sound-change-cascade__zoSfcfp", "sound-change-cascade__cei4HUY")}
+        self.hits = {CUT_OFF: [{"trial": "lake-temp-glm__ekwh6t9", "task": "lake-temp-glm",
+                                "outcome": "fail"}], REQUIREMENT_GAP: []}
+
+    def test_detector_entries_from_a_real_autofa_run(self):
+        reviews = discover.judge_reviews(AUTOFA_RUN, self.library, self.trials)
+        cut_off, gap = discover.detector_entries(self.library, self.hits, reviews)
+        json.dumps([cut_off, gap], allow_nan=False)
+        self.assertEqual(list(cut_off), ["name", "description", "mechanism", "source", "rating", "precision", "recall",
+                                         "ppv_at_pi0", "n_items", "n_flagged", "n_fail_caught", "judge", "hits"])
+        self.assertEqual(
+            {key: cut_off[key] for key in ("name", "rating", "precision", "recall", "ppv_at_pi0", "n_items",
+                                           "n_flagged", "n_fail_caught", "hits")},
+            {"name": CUT_OFF, "rating": "GOOD", "precision": 1.0, "recall": 1 / 3, "ppv_at_pi0": 1.0, "n_items": 26,
+             "n_flagged": 6, "n_fail_caught": 6, "hits": self.hits[CUT_OFF]})
+        self.assertIn("def detect(item, llm_client=None):", cut_off["source"])
+        self.assertTrue(cut_off["description"].startswith("Run is cut off mid-iteration"))
+        self.assertTrue(cut_off["mechanism"].startswith("The agent is still iterating when the run stops"))
+        self.assertEqual({key: cut_off["judge"][key] for key in ("adherence", "n_judged", "n_yes")},
+                         {"adherence": 1.0, "n_judged": 3, "n_yes": 3})
+        self.assertEqual([(verdict["trial"], verdict["verdict"]) for verdict in cut_off["judge"]["verdicts"]],
+                         [("layout-config-recreation2__oPYUqmW", "yes"), ("lake-temp-glm__ekwh6t9", "yes"),
+                          ("biped-contact-dynamics__gfgj2N8", "yes")])
+        self.assertTrue(cut_off["judge"]["verdicts"][0]["rationale"].startswith("description: supported"))
+        self.assertEqual((gap["rating"], gap["n_items"], gap["n_flagged"], gap["hits"]), ("WEAK", 28, 4, []))
+        self.assertEqual({key: gap["judge"][key] for key in ("adherence", "n_judged", "n_yes")},
+                         {"adherence": 1 / 3, "n_judged": 3, "n_yes": 1})
+        self.assertEqual([verdict["verdict"] for verdict in gap["judge"]["verdicts"]], ["uncertain", "uncertain", "yes"])
+
+    def test_detector_without_a_current_review_or_grade(self):
+        revised, unscored = self.library["functions"]
+        revised["scores"]["claim_hash"] = "revised-after-the-review"
+        unscored["scores"] = {"verdict": {"code": "UNSCORED"}, "precision": None, "recall": float("nan")}
+        reviews = discover.judge_reviews(AUTOFA_RUN, self.library, self.trials)
+        self.assertEqual(reviews, {})
+        revised, unscored = discover.detector_entries(self.library, self.hits, reviews)
+        self.assertEqual((revised["rating"], revised["judge"]), ("GOOD", None))
+        self.assertEqual({key: unscored[key] for key in ("rating", "precision", "recall", "n_items", "n_flagged", "judge")},
+                         {"rating": None, "precision": None, "recall": None, "n_items": 0, "n_flagged": 0, "judge": None})
+
+    @unittest.skipUnless(POSIX, "AutoFA 的配置加载器依赖 fcntl")
+    def test_run_config_is_an_autofa_discovery_config(self):
+        from autofa.run_spec import load_run_spec
+        with tempfile.TemporaryDirectory() as temp:
+            job_dir = Path(temp).resolve() / "job"
+            job_dir.mkdir()
+            config = Path(temp) / "discover.yaml"
+            config.write_text(yaml.safe_dump(discover.run_config(job_dir, 2)), encoding="utf-8")
+            spec = load_run_spec(config)
+        self.assertEqual((spec.source.local_folder, spec.config.harness, spec.config.max_rounds, spec.config.model),
+                         (job_dir, "claude", 2, None))
+        self.assertEqual((spec.execution.publish, spec.execution.require_llm_detectors), (False, False))
+
+    def test_source_analysis_is_the_named_or_latest_finished_discover(self):
+        with tempfile.TemporaryDirectory() as temp:
+            fa_dir = Path(temp)
+            with self.assertRaisesRegex(ValueError, "还没有已完成的 discover 分析"):
+                discover.source_analysis(fa_dir, None)
+            analysis(fa_dir, "discover-job-20261217-010000", "discover", "done", "2026-12-17T01:30:00+00:00")
+            analysis(fa_dir, "discover-job-20261217-020000", "discover", "done", "2026-12-17T02:30:00+00:00")
+            analysis(fa_dir, "discover-job-20261217-030000", "discover", "failed", "2026-12-17T03:30:00+00:00")
+            analysis(fa_dir, "discover-job-20261217-040000", "discover", "running", None)
+            analysis(fa_dir, "detect-job-20261217-050000", "detect", "done", "2026-12-17T05:30:00+00:00")
+            self.assertEqual(discover.source_analysis(fa_dir, None)["id"], "discover-job-20261217-020000")
+            self.assertEqual(discover.source_analysis(fa_dir, "discover-job-20261217-010000")["autofa_run_dir"],
+                             "/runs/discover-job-20261217-010000")
+            for refused in ("discover-job-20261217-030000", "detect-job-20261217-050000"):
+                with self.assertRaisesRegex(ValueError, "不是已完成的 discover 分析"):
+                    discover.source_analysis(fa_dir, refused)
+            for missing in ("discover-job-20261217-990000", "../" + fa_dir.name + "/discover-job-20261217-010000"):
+                with self.assertRaisesRegex(ValueError, "没有这个分析"):
+                    discover.source_analysis(fa_dir, missing)
+
+    @unittest.skipUnless(POSIX, "AutoFA 的数据导入依赖 fcntl")
+    def test_detect_reruns_a_discover_library_without_an_agent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            analysis(root / "fa", "discover-old-20261217-010000", "discover", "done", "2026-12-17T01:30:00+00:00",
+                     run_dir=AUTOFA_RUN)
+            args = cli.build_parser().parse_args(["detect", "--job", "job"])
+            with mock.patch.dict(os.environ, {"AUTOFA_HOME": str(root / "fa" / "autofa")}), \
+                    mock.patch.object(runner, "export_trials", export_two_trials), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(discover.detect(args, root, None, root / "jobs"), 0)
+            (directory,) = (root / "fa").glob("detect-job-*")
+            record = json.loads((directory / "analysis.json").read_text(encoding="utf-8"))
+            cut_off, gap = json.loads((directory / "detectors.json").read_text(encoding="utf-8"))
+            scan_run = Path(record["autofa_run_dir"])
+            self.assertTrue((scan_run / "library.json").is_file())
+        self.assertEqual((record["mode"], record["status"], record["error"], record["tasks"], record["trials"]),
+                         ("detect", "done", None, ["layout"], ["layout__cutoff", "layout__done"]))
+        self.assertEqual(scan_run.parent, root / "fa" / "autofa" / "runs")
+        self.assertEqual(
+            {key: cut_off[key] for key in ("name", "rating", "precision", "recall", "n_items", "n_flagged",
+                                           "n_fail_caught", "judge", "hits")},
+            {"name": CUT_OFF, "rating": "GOOD", "precision": 1.0, "recall": 1.0, "n_items": 2, "n_flagged": 1,
+             "n_fail_caught": 1, "judge": None,
+             "hits": [{"trial": "layout__cutoff", "task": "layout", "outcome": "fail"}]})
+        self.assertEqual((gap["name"], gap["rating"], gap["n_flagged"], gap["judge"], gap["hits"]),
+                         (REQUIREMENT_GAP, "WEAK", 0, None, []))
+        self.assertIn(f"{CUT_OFF}：评级 GOOD，命中 1/2（其中失败 1）", output.getvalue())
+
+    def test_detect_refuses_a_discover_analysis_whose_library_is_gone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            analysis(root / "fa", "discover-old-20261217-010000", "discover", "done", "2026-12-17T01:30:00+00:00")
+            args = cli.build_parser().parse_args(["detect", "--job", "job"])
+            with self.assertRaisesRegex(ValueError, "检测器库已不存在"):
+                discover.detect(args, root, None, root / "jobs")
+            self.assertEqual([path.name for path in (root / "fa").iterdir()], ["discover-old-20261217-010000"])
+
+    def test_recorded_closes_the_analysis_however_it_ends(self):
+        with tempfile.TemporaryDirectory() as temp:
+            finished = runner.results_dir(Path(temp), "discover", "job")
+            with discover.recorded(finished) as record:
+                record["autofa_run_dir"] = "/runs/one"
+            closed = json.loads((finished / "analysis.json").read_text(encoding="utf-8"))
+            self.assertEqual((closed["status"], closed["error"], closed["autofa_run_dir"], closed["job"]),
+                             ("done", None, "/runs/one", "job"))
+            self.assertGreaterEqual(closed["finished_at"], closed["started_at"])
+            broken = runner.results_dir(Path(temp), "detect", "job")
+            with self.assertRaises(KeyboardInterrupt):
+                with discover.recorded(broken) as record:
+                    record["autofa_run_dir"] = "/runs/two"
+                    raise KeyboardInterrupt()
+            closed = json.loads((broken / "analysis.json").read_text(encoding="utf-8"))
+            self.assertEqual((closed["status"], closed["error"], closed["autofa_run_dir"]),
+                             ("failed", "KeyboardInterrupt: ", "/runs/two"))
+            self.assertIsNotNone(closed["finished_at"])
+
+    def test_cli_options(self):
+        parser = cli.build_parser()
+        explore = parser.parse_args(["discover", "--job", "job", "--group", "flaky"])
+        self.assertEqual((explore.rounds, explore.workers, explore.group), (3, 1, "flaky"))
+        self.assertEqual(parser.parse_args(["detect", "--job", "job"]).source, None)
+        self.assertEqual(parser.parse_args(["detect", "--job", "job", "--from", "discover-job-1"]).source, "discover-job-1")
 
 
 
