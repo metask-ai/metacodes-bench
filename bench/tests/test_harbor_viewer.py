@@ -1481,7 +1481,10 @@ let finish;
 ctx.api = async (url) => {
   calls.push(url);
   if (url.endsWith('queue')) return { view: 'queue', profiles: [p] };
-  const payload = { view: url.split('=')[1], profiles: [{ ...p, progress: { done: 2, planned: 3 } }], jobs: [], runs: [] };
+  const payload = {
+    view: url.split('=')[1], profiles: [{ ...p, progress: { done: 2, planned: 3 } }],
+    jobs: [{ name: 'standalone-job' }], runs: [{ name: 'standalone-run', status: 'finished' }],
+  };
   if (url.endsWith('overview')) await new Promise((resolve) => { finish = resolve; });
   return payload;
 };
@@ -1503,6 +1506,10 @@ ctx.api = async (url) => {
         self.assertIn("正在汇总", result["preview"])
         self.assertIn("2 / 3 trial", result["scores"])
         self.assertIn("返回运行队列", result["details"])
+        for view in ("scores", "details"):
+            self.assertNotIn("独立评测记录", result[view])
+            self.assertNotIn("standalone-job", result[view])
+            self.assertNotIn("standalone-run", result[view])
 
     def test_create_run_stays_visible_during_overview_refresh(self):
         result = self._run_js("""
