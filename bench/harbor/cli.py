@@ -4,7 +4,8 @@ The terminal presentation of the Bench runtime: it parses arguments, asks a
 local `Workbench` or a running service (`Client`) and prints the answer.
 Running trials belongs to `bench.harbor.bench`, the page to `viewer`.
 
-Python 3.9+ suffices to open/read the workbench. Harbor and Docker are needed
+Python 3.9+ suffices to open/read the workbench; `fa` needs the uv
+environment (Python 3.12 and the vendored AutoFA). Harbor and Docker are needed
 only on the machine executing trials. No metacodes checkout is required.
 """
 from __future__ import annotations
@@ -498,9 +499,13 @@ def entry():
 
 
 def main(argv=None):
-    code = node_command(sys.argv[1:] if argv is None else argv)
+    argv = sys.argv[1:] if argv is None else argv
+    code = node_command(argv)
     if code is not None:
         return code
+    if argv[:1] == ["fa"]:
+        from bench.harbor.fa.cli import main as fa_main
+        return fa_main(argv[1:])
     parser = argparse.ArgumentParser(prog="metacodes-bench", description="查看评测、打开工作台，在页面选择任务和模型运行 Bench。")
     parser.add_argument("action", nargs="?", default="open",
                         choices=["open", "info", "list", "run", "stop", "prepare", "pull", "setup", "db", "sync", "provider",

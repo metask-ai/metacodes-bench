@@ -9,7 +9,7 @@ description = "Bench workbench for evaluating AgentCore bundles and coding agent
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.9"
+requires-python = ">=3.12"
 
 [project.urls]
 Homepage = "https://github.com/metask-ai/metacodes-bench"
@@ -26,6 +26,7 @@ packages = [
   "bench.harbor.adapters",
   "bench.harbor.adapters.agentdojo_env",
   "bench.harbor.bench",
+  "bench.harbor.fa",
   "bench.harbor.store",
   "bench.harbor.suites",
   "bench.harbor.viewer",
@@ -40,3 +41,14 @@ version = { attr = "bench.VERSION" }
 
 [tool.setuptools.exclude-package-data]
 "*" = ["tests/**", "**/__pycache__/**", "**/*.pyc", "build/**", "*.egg-info/**"]
+
+[dependency-groups]
+fa = ["autofa"]
+postgres = ["psycopg[binary]==3.3.9"]
+dev = ["ruff==0.17.3", "actionlint-py==1.7.12.25"]
+
+[tool.uv]
+default-groups = ["fa", "postgres", "dev"]
+
+[tool.uv.sources]
+autofa = { path = "third_party/autofa", editable = true }

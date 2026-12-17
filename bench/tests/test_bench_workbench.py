@@ -2012,7 +2012,7 @@ class LayeringTest(unittest.TestCase):
                  'import bench.harbor.adapters.gaia2_cli, bench.harbor.adapters.workbuddy_web, bench.workbuddy.trace\n'
                  'outside = [m.__file__ for m in list(sys.modules.values())\n'
                  '           if getattr(m, "__file__", None) and not m.__file__.startswith(sys.argv[1])\n'
-                 '           and m.__file__.startswith(sys.argv[2])]\n'
+                 '           and m.__file__.startswith(sys.argv[2]) and not m.__file__.startswith(sys.prefix)]\n'
                  'print(json.dumps({"outside": outside}))')
         with tempfile.TemporaryDirectory() as temp:
             for name in names:
