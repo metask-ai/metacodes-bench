@@ -2,21 +2,18 @@
 
 Bench workbench for evaluating [AgentCore](https://github.com/metask-ai/metacodes) release bundles (`bin/metacodes-runner`), `metacodes` CLI bundles, and other coding agents (Claude Code, Codex, Pi) across containerized benchmark suites via [Harbor](https://harborframework.com).
 
-Pure Python 3.9+ standard library only — no Zig, Rust, or `metacodes` source checkout is required.
+Python 3.12, managed with [uv](https://docs.astral.sh/uv/) — no Zig, Rust, or `metacodes` source checkout is required. The workbench itself uses only the standard library; `uv sync` adds the vendored [AutoFA](third_party/autofa/UPSTREAM.md) analysis core for `metacodes-bench fa` and psycopg for a PostgreSQL store. SSH Bench nodes receive only the `bench/` package and still run on Python 3.9+.
 
 ## Install
 
-```sh
-python3 -m pip install "git+https://github.com/metask-ai/metacodes-bench.git"
-```
-
-From a local checkout:
+From a checkout:
 
 ```sh
-python3 -m pip install .
-# or run without installing:
-python3 -m bench
+uv sync
+uv run metacodes-bench
 ```
+
+`python3 -m pip install "git+https://github.com/metask-ai/metacodes-bench.git"` still installs the workbench, without `metacodes-bench fa`.
 
 ## Documentation
 
@@ -28,9 +25,9 @@ python3 -m bench
 ## Development & Verification
 
 ```sh
-python3 bench/tests/run.py --jobs 4 -v
-python3 bench/bench_cli_smoke.py
-ruff check .
+uv run ruff check .
+uv run python bench/tests/run.py --jobs 4 -v
+uv run --with pip python bench/bench_cli_smoke.py
 ```
 
 ## License

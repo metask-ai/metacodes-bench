@@ -1,0 +1,83 @@
+"""Shared plumbing for the `metacodes-bench fa` analyses: the Claude
+subprocess environment, the result directory and the trials to analyse."""
+from __future__ import annotations
+
+import datetime as dt
+import os
+from contextlib import closing
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+from bench.harbor.bench.runner import atomic_json
+from bench.harbor.bench.workbench import open_local
+from bench.harbor.store import export
+from bench.harbor.store.backend import Store
+
+SCHEMA = "bench-fa-v1"
+MODES = ("discover", "detect", "classify")
+GROUPS = ("flaky", "others_pass", "none_pass", "no_run")
+API_KEY_VARIABLES = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_API_KEY", "CLAUDE_API_KEY")
+
+
+def claude_env(base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    source = os.environ if base is None else base
+    return {name: value for name, value in source.items() if name not in API_KEY_VARIABLES}
+
+
+def utc_now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def results_dir(state_dir: Path, mode: str, job: str, *, group: Optional[str] = None,
+                tasks: Sequence[str] = (), trials: Sequence[str] = ()) -> Path:
+    if mode not in MODES:
+        raise ValueError(f"未知的分析模式：{mode}")
+    started = utc_now()
+    analysis_id = f"{mode}-{job}-{started.strftime('%Y%m%d-%H%M%S')}"
+    directory = Path(state_dir) / "fa" / analysis_id
+    directory.mkdir(parents=True, exist_ok=False)
+    atomic_json(directory / "analysis.json", {
+        "schema": SCHEMA, "id": analysis_id, "mode": mode, "job": job, "group": group,
+        "tasks": list(tasks), "trials": list(trials), "status": "running",
+        "started_at": started.isoformat(), "finished_at": None, "error": None, "autofa_run_dir": None,
+    })
+    return directory
+
+
+def select_trials(job_view: Dict[str, Any], group: Optional[str], tasks: Sequence[str],
+                  limit: Optional[int]) -> Dict[str, List[str]]:
+    wanted = set(tasks)
+    chosen_tasks: List[str] = []
+    chosen_trials: List[str] = []
+    for entry in job_view["groups"]:
+        if group and entry["kind"] != group:
+            continue
+        for task in entry["tasks"]:
+            if wanted and task["task"] not in wanted:
+                continue
+            trials = [cell["trial"] for cell in task["cells"][0] if cell.get("trial")]
+            if limit is not None:
+                trials = trials[:max(0, limit - len(chosen_trials))]
+            if trials:
+                chosen_tasks.append(task["task"])
+                chosen_trials.extend(trials)
+    return {"tasks": chosen_tasks, "trials": chosen_trials}
+
+
+def export_trials(job: str, group: Optional[str], tasks: Sequence[str], limit: Optional[int], *,
+                  store, jobs_dir: Path, out: Path) -> Dict[str, Any]:
+    if group is not None and group not in GROUPS:
+        raise ValueError(f"未知的分组：{group}（可选 {'、'.join(GROUPS)}）")
+    workbench = open_local(store, jobs_dir)
+    try:
+        view = workbench.triage([job], job)
+    finally:
+        workbench.close()
+    if view is None:
+        raise ValueError(f"没有这个作业：{job}")
+    selection = select_trials(view, group, tasks, limit)
+    if not selection["trials"]:
+        raise ValueError(f"{job} 中没有符合条件的 trial")
+    with closing(Store(store)) as opened:
+        export.export_jobs(opened, Path(out), [job], [], selection["trials"], False)
+    return {"dir": Path(out) / job, **selection}
