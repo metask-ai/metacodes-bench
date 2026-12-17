@@ -19,6 +19,11 @@ def build_parser() -> argparse.ArgumentParser:
         command = commands.add_parser(mode)
         add_selection(command)
         command.add_argument("--workers", type=int, default=1)
+        if mode == "discover":
+            command.add_argument("--rounds", type=int, default=3, help="探索员最多探索几轮；轮数越多，消耗的订阅额度越多")
+        if mode == "detect":
+            command.add_argument("--from", dest="source", metavar="ANALYSIS_ID",
+                                 help="运行哪次 discover 分析产出的检测器；省略时用最近一次已完成的")
     classify = commands.choices["classify"]
     classify.set_defaults(limit=20)
     classify.add_argument("--resume", metavar="ANALYSIS_ID", help="续跑这次归因，已出结果的 trial 不再重跑")
@@ -94,8 +99,9 @@ def main(argv: Sequence[str]) -> int:
         if args.command == "classify":
             from bench.harbor.fa import classify
             return classify.run(args, *workbench(args.state_dir))
-        print(f"metacodes-bench fa {args.command} 尚未实现：探索（discover、detect）路线将在后续版本提供", file=sys.stderr)
-        return 2
-    except (OSError, ValueError) as exc:
+        from bench.harbor.fa import discover
+        command = discover.discover if args.command == "discover" else discover.detect
+        return command(args, *workbench(args.state_dir))
+    except (OSError, ValueError, RuntimeError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 2

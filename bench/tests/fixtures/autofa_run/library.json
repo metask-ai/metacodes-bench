@@ -1,0 +1,63 @@
+{
+ "version": 1,
+ "model_id": "unknown",
+ "benchmark": "unknown",
+ "functions": [
+  {
+   "name": "run_cut_off_with_deliverable_unfinished",
+   "description": "Run is cut off mid-iteration while the agent's latest check still shows the deliverable unfinished",
+   "source": "import re\nfrom autofa.trace import steps, final_message\n\nDONE_RE = re.compile(r'^\\s*(done\\b|all tasks|i\\'ve completed|verification|verified|re-scan complete|## |final)', re.I)\n\ndef detect(item, llm_client=None):\n    hist = steps(item)\n    worked = [st for st in hist if st.source in ('agent', 'assistant') and st.tool_calls]\n    if not worked:\n        library.abstain('No recorded agent work to assess')\n    last = hist[-1]\n    # Closing hand-off = final event is an assistant message with no pending tool call.\n    closing = last.source in ('agent', 'assistant') and bool(last.message.strip()) and not last.tool_calls\n    if closing:\n        return False\n    # Ending is a tool result, a harness/user interruption, or an agent step with a pending call.\n    fm = final_message(item)\n    if fm and DONE_RE.search(fm):\n        return False\n    return True\n",
+   "mechanism": "The agent is still iterating when the run stops: the record ends on a tool result, a pending call, or a harness interruption, not on a closing hand-off. In the closing steps, the agent's most recent check of the required deliverable has failed (for example a crash, a logits mismatch, or pixel mismatches), or the agent is still working toward first producing or validating it. Because nothing follows the cut-off, that unfinished state is what gets graded, and the task requirement it was working toward is left unmet. Some cut-offs are agent-process exits long before the 8-hour budget; others follow 6–7 hours of open-ended iteration. A possible remedy, untested here, is to keep a valid best-so-far deliverable in place and only overwrite it with versions that pass the local check.",
+   "kind": "python",
+   "scores": {
+    "bucket": "True",
+    "bucket_mode": "exact",
+    "precision": 1.0,
+    "recall": 0.3333333333333333,
+    "ppv_at_pi0": 1.0,
+    "n_items": 26.0,
+    "n_flagged": 6.0,
+    "n_fail_caught": 6.0,
+    "verdict": {
+     "code": "GOOD",
+     "label": "GOOD",
+     "symbol": "●",
+     "tone": "good",
+     "reason": "Coverage >1%, normalized precision ≥0.70, detector adherence ≥0.90, and matches on at least 5 distinct failed tasks."
+    },
+    "claim_hash": "6ddfd570b96dd04fc790822db47b3aa12220acee142abaea79eaf5be5e16ac9b",
+    "behavior_purity": 1.0,
+    "behavior_n_judged": 3,
+    "behavior_n_yes": 3
+   }
+  },
+  {
+   "name": "ships_with_self_reported_requirement_gap",
+   "description": "Hands off early with most of the time budget unused while its own final report shows a requirement still unmet",
+   "source": "import re\nfrom autofa.trace import steps, final_message, metadata, input_text\n\nFRACTION = re.compile(r'(\\d{2,6})\\s*/\\s*(\\d{2,6})\\s*(?:pairs|training|matches|exact|reproduced|\\(|correct|items|cases)', re.I)\nGAP = re.compile(r'(why not 100%|inexpressible|cannot express|can\\'t express|not expressible|\\d+ unexplained|remaining \\d+ (?:mismatch|unexplained)|do(?:es)? not fully satisfy|not fully (?:meet|satisfy|pass)|honest limitation|only residual)', re.I)\nTS = re.compile(r'(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})')\nBUDGET = re.compile(r'You have (\\d+) seconds')\n\ndef _epoch(s):\n    m = TS.search(str(s or ''))\n    if not m:\n        return None\n    y, mo, d, h, mi, se = [int(x) for x in m.groups()]\n    y2 = y - (1 if mo <= 2 else 0)\n    era = y2 // 400\n    yoe = y2 - era * 400\n    doy = (153 * (mo + (-3 if mo > 2 else 9)) + 2) // 5 + d - 1\n    doe = yoe * 365 + yoe // 4 - yoe // 100 + doy\n    return (era * 146097 + doe - 719468) * 86400 + h * 3600 + mi * 60 + se\n\ndef detect(item, llm_client=None):\n    hist = steps(item)\n    if not hist:\n        library.abstain('No trajectory')\n    last = hist[-1]\n    closing = last.source in ('agent', 'assistant') and bool(last.message.strip()) and not last.tool_calls\n    if not closing:\n        return False  # no chosen hand-off; see the cut-off detector\n    fm = final_message(item).replace('*', '')\n    short = any(int(a) < int(b) for a, b in FRACTION.findall(fm)) or bool(GAP.search(fm))\n    if not short:\n        return False\n    m = metadata(item)\n    t0, t1 = _epoch(m.get('started_at')), _epoch(m.get('finished_at'))\n    bud = BUDGET.search(input_text(item))\n    if t0 is None or t1 is None or not bud:\n        library.abstain('Elapsed time or stated budget unavailable')\n    return (t1 - t0) < 0.6 * int(bud.group(1))\n",
+   "mechanism": "The agent ends the episode with a closing report that itself says the acceptance criterion is not met. Examples are \"724 / 780 pairs match exactly\" when every training pair must match, or \"jump and run do not fully satisfy the force checks\". It stops after using well under the stated time budget: these runs end after about 2–4 hours of an 8-hour (28,800 s) allowance, according to the rollout's start and finish timestamps. Usually it explains the gap away as impossible (for example \"inexpressible in the given DSL\"), although another sound-change run with the same rule language reached 780/780. The decision to stop with time left is what locks in a deliverable the agent knows violates the requirement. A possible remedy, untested here, is a stopping rule that treats any self-measured shortfall as unfinished work while budget remains.",
+   "kind": "python",
+   "scores": {
+    "bucket": "True",
+    "bucket_mode": "exact",
+    "precision": 1.0,
+    "recall": 0.2,
+    "ppv_at_pi0": 1.0,
+    "n_items": 28.0,
+    "n_flagged": 4.0,
+    "n_fail_caught": 4.0,
+    "verdict": {
+     "code": "WEAK",
+     "label": "WEAK",
+     "symbol": "○",
+     "tone": "bad",
+     "reason": "Coverage ≤0.5%, normalized precision <0.40, or detector adherence <0.50."
+    },
+    "claim_hash": "abf7492e9538071138c4d702981ed0f2d24748cb3230692bfedbf6104e2abd08",
+    "behavior_purity": 0.3333333333333333,
+    "behavior_n_judged": 3,
+    "behavior_n_yes": 1
+   }
+  }
+ ]
+}
