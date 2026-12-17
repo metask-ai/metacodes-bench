@@ -35,6 +35,11 @@ tasks equally. The table shows coverage against the full suite and how many
 tasks have at least three valid attempts. Check coverage before comparing
 scores. The viewer refreshes on database changes when auto-refresh is on.
 
+Both leaderboard tabs group `metask/<model>` with `<model>`. Other provider
+prefixes and model version suffixes remain distinct. If both spellings have
+a pinned job for the same profile and suite, the bare model's pin takes
+precedence on the leaderboard. Job records and pricing keep the original ID.
+
 Imported reports appear separately below the workbench scores. Only these
 reports calculate the complete index. They include FrontierCode-AA
 2.0 (132 tasks), Terminal-Bench 4.1 (66) and SWE-Atlas-QnA-AA (124) as the

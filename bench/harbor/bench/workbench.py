@@ -22,6 +22,7 @@ from bench.harbor.bench.profiles import (
     ITEM_DONE,
     PROFILE_ACTIVE,
     ProfileManager,
+    authoritative_dict,
     authoritative_map,
     current_runs,
     default_name,
@@ -513,6 +514,20 @@ def _lane_spans(detail: Dict[str, Any]) -> List[Dict[str, Any]]:
     return trace_analysis.lane_spans(detail)
 
 
+def _board_model(model):
+    return model.removeprefix("metask/") if isinstance(model, str) else model
+
+
+def _board_profile(record):
+    items = [{**item, "model": _board_model(item.get("model"))} for item in record["items"]]
+    pins = {}
+    for (suite, model), run in authoritative_map(record).items():
+        key = (suite, _board_model(model))
+        if key not in pins or model == key[1]:
+            pins[key] = run
+    return {**record, "items": items, "authoritative": authoritative_dict(pins)}
+
+
 def _latest_ranked_per_profile(jobs):
     ranked_by_key = {}
     standalone_ranked = []
@@ -573,7 +588,7 @@ def _filter_authoritative_views(views, suite_id, records, by_id, by_job):
     for view in views:
         meta = by_job.get(view["name"]) or by_id.get(view.get("profile"))
         if meta:
-            model_key = (meta["profile_item_model"] or "") if "profile_item_model" in meta else (view.get("model") or "")
+            model_key = meta.get("profile_item_model", _board_model(view.get("model"))) or ""
             pinned = auth_runs.get((meta["profile"], model_key))
             if pinned is not None and view["name"] != pinned:
                 continue
@@ -872,6 +887,7 @@ def board_job(view, tasks):
     """A finished job on a published board's tasks (None: all of them): the
     mean reward of its finished trials, an invalid trial counting 0, and the
     mean over tasks of each task's mean priced cost."""
+    model = _board_model(view.get("model"))
     if "task_summaries" in view:
         groups = [group for task, group in view["task_summaries"].items() if (tasks is None or task in tasks)
                   and group["trials"] > group["counts"]["running"]]
@@ -882,7 +898,7 @@ def board_job(view, tasks):
         utility_sum = sum(g["utility_sum"] for g in groups if g.get("utility_sum") is not None)
         asr_trials = sum(g.get("attack_success_trials") or 0 for g in groups)
         asr_sum = sum(g["attack_success_sum"] for g in groups if g.get("attack_success_sum") is not None)
-        return {"name": view["name"], "model": view.get("model"), "agent": view.get("agent"), "profile": view.get("profile"),
+        return {"name": view["name"], "model": model, "agent": view.get("agent"), "profile": view.get("profile"),
                 "started_at": view.get("started_at"), "trials": finished, "tasks": len(groups),
                 "score": sum(g["reward_sum"] for g in groups) / finished,
                 "utility_rate": (utility_sum / utility_trials) if utility_trials else None,
@@ -901,7 +917,7 @@ def board_job(view, tasks):
                 utilities.append(row["utility"])
             if row.get("attack_success") is not None:
                 attacks.append(row["attack_success"])
-    return {"name": view["name"], "model": view.get("model"), "agent": view.get("agent"), "profile": view.get("profile"),
+    return {"name": view["name"], "model": model, "agent": view.get("agent"), "profile": view.get("profile"),
             "started_at": view.get("started_at"), "trials": len(rows), "tasks": len({r["task"] for r in rows}),
             "score": sum(0 if r["status"] == "invalid" else r.get("reward") or 0 for r in rows) / len(rows),
             "utility_rate": (sum(utilities) / len(utilities)) if utilities else None,
@@ -1298,7 +1314,7 @@ class Workbench:
     def _primary_workbench(self, suite_ids):
         self.library.maybe_sync()
         runs = self.result_records()
-        records = self.profile_records()
+        records = [_board_profile(record) for record in self.profile_records()]
         rows = {key: [] for key in suite_ids}
         owned = set()
         names = set()
@@ -1328,7 +1344,7 @@ class Workbench:
             if job.get("suite") not in rows:
                 continue
             tasks = job["task_summaries"] if "task_summaries" in job else results.task_summaries(job["rows"])
-            row = _primary_row(tasks.values(), job.get("model"), name)
+            row = _primary_row(tasks.values(), _board_model(job.get("model")), name)
             if row:
                 rows[job["suite"]].append(row)
         for entries in rows.values():
@@ -1374,7 +1390,7 @@ class Workbench:
         openrouter_models = self._openrouter_models()
         names = set(self.library.job_names()).union(n for n, r in runs.items() if r.get("worker_summary"))
         all_views = [view for view in self.aggregate_views(names, runs) if not view["running"]]
-        records = self.profile_records()
+        records = [_board_profile(record) for record in self.profile_records()]
         all_views = shared_board_views(all_views, records)
         run_counts: Dict[str, int] = {}
         for view in all_views:

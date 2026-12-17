@@ -4439,6 +4439,38 @@ class PillarMatrixAndSecurityMetricsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             results.check_snapshot(partial_snapshot, "sec-mc")
 
+    def test_leaderboards_group_metask_aliases_before_ranking_and_task_selection(self):
+        model = "DeepSeek-V4.1-Flash-1017"
+        suite = "terminal-bench-4.1"
+        items = []
+        for name, agent, label, passed in (
+            ("first", "metacodes", "metask/" + model, 20),
+            ("later", "metacodes", model, 10),
+            ("pi", "pi", model, 15),
+            ("other", "pi", "other/" + model, 5),
+        ):
+            self._suite_job(name, suite_dataset="terminal-bench/terminal-bench@4.1.0",
+                            agent=agent, model=label, trials=self._plain_trials(passed, 20))
+            if agent == "metacodes":
+                items.append({"suite": suite, "model": label, "run": name, "status": "finished"})
+        path = self.root / ".bench-profiles" / "demo.json"
+        record = {"id": "demo", "status": "finished", "items": items}
+        _write(path, record)
+        wb = Workbench(data.Library([self.root]))
+        self.addCleanup(wb.close)
+        rows = [r for r in wb.primary_board()["workbench"][suite] if r["profile"]]
+        self.assertEqual([(r["model"], r["tasks"], r["score"]) for r in rows], [(model, 20, 0.5)])
+        _write(path, {**record, "authoritative": {suite: {"metask/" + model: "first"}}})
+        wb.library.sync()
+        board = wb.leaderboard(suite)
+        groups = board["self_board"]["groups"]
+        self.assertEqual([g["model"] for g in groups], [model, "other/" + model])
+        self.assertEqual([j["name"] for j in groups[0]["entries"]], ["first", "pi"])
+        self.assertEqual(groups[0]["entries"][1]["delta"], -0.25)
+        self.assertEqual(board["pillar_matrix"]["models"], [model, "other/" + model])
+        self.assertEqual(wb.primary_board()["workbench"][suite][0]["score"], 1)
+        self.assertEqual(wb.job("first")["model"], "metask/" + model)
+
     def test_pillar_matrix_and_self_board_compare_harnesses_and_exclude_non_core(self):
         self._suite_job(
             "ci-mc",
