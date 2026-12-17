@@ -305,6 +305,10 @@ def make_handler(workbench: Workbench, public_url=None):
                 self.send_json({**value, "can_run": self.authorized()})
             elif path == "/api/job":
                 self.send_found(workbench.job(query.get("name", ""), price=query.get("price")), "no such job")
+            elif path == "/api/fa/analyses":
+                self.send_json(workbench.fa_analyses(query.get("job")))
+            elif path == "/api/fa/analysis":
+                self.send_found(workbench.fa_analysis(query.get("id")), "no such analysis")
             elif path == "/api/triage":
                 self.send_found(workbench.triage((query.get("jobs") or "").split(","), query.get("primary")), "no such job")
             elif path == "/api/trial":
@@ -429,11 +433,12 @@ def main(argv=None) -> int:
                         help="listen address (default 127.0.0.1; 0.0.0.0 to share on the network)")
     parser.add_argument("--port", type=int, default=18766)
     parser.add_argument("--config", type=Path, help="server-owned workbench settings")
+    parser.add_argument("--fa-dir", type=Path, help="failure analysis results directory")
     parser.add_argument("--ready-file", type=Path)
     parser.add_argument("--public-url")
     args = parser.parse_args(argv)
     manager = RunManager(args.jobs_dir[0], args.config) if args.config else None
-    workbench = Workbench(data.Library(args.jobs_dir), manager)
+    workbench = Workbench(data.Library(args.jobs_dir), manager, fa_dir=args.fa_dir)
     server = make_server(workbench, args.bind, args.port, args.public_url)
     workbench.sync_in_background()
     workbench.watch_changes()

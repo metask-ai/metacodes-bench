@@ -55,6 +55,42 @@ ATTEMPT_FIELDS = ("trial", "job", "status", "cause", "reward", "attempt_number",
 INTERNAL_SUMMARY_FIELDS = frozenset({
     "ttft_samples_ms", "ttft_histogram", "passed_turns_histogram", "passed_tool_calls_histogram",
 })
+FA_TAXONOMY_PATH = Path(__file__).resolve().parents[1] / "fa" / "taxonomy_zh.json"
+_FA_TAXONOMY_CACHE: Optional[Dict[str, Any]] = None
+
+
+def load_fa_taxonomy() -> Dict[str, Any]:
+    global _FA_TAXONOMY_CACHE
+    if _FA_TAXONOMY_CACHE is None:
+        raw = json.loads(FA_TAXONOMY_PATH.read_text(encoding="utf-8"))
+        _FA_TAXONOMY_CACHE = raw if isinstance(raw, dict) else {}
+    return _FA_TAXONOMY_CACHE
+
+
+def _read_json_file(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _read_jsonl_file(path: Path) -> List[Dict[str, Any]]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    rows: List[Dict[str, Any]] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            item = json.loads(stripped)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            rows.append(item)
+    return rows
 
 
 def _fields(value, *keys):
@@ -995,13 +1031,14 @@ def open_local(store, jobs_dir, manager=None) -> "Workbench":
 
 
 class Workbench:
-    def __init__(self, library, manager=None):
+    def __init__(self, library, manager=None, fa_dir=None):
         """`library` is a StoreLibrary, or a data.Library whose roots are then
         served through the workbench's store."""
         if isinstance(library, data.Library):
             library = library_for(library.roots, manager)
         self.library = library
         self.manager = manager
+        self.fa_dir = Path(fa_dir) if fa_dir is not None else None
         self.aa_sync = artificial_analysis.LeaderboardSync(manager.config_path.parent) if manager else None
         self.setups = SetupManager(manager.config_path) if manager else None
         self.logins = LoginManager(manager.config_path) if manager else None
@@ -1508,6 +1545,100 @@ class Workbench:
             return None
         return triage.triage(jobs, primary)
 
+    def _fa_dirs(self) -> List[Path]:
+        candidates: List[Path] = []
+        if self.fa_dir is not None:
+            candidates.append(self.fa_dir)
+        elif self.manager is not None:
+            bench_dir = self.manager.config_path.parent
+            candidates.append(bench_dir / "fa")
+            if bench_dir.name == "bench":
+                candidates.append(bench_dir.parent / "fa")
+        else:
+            for root in getattr(self.library, "roots", ()):
+                parent = Path(root).parent
+                candidates.append(parent / "fa")
+                if parent.name == "bench":
+                    candidates.append(parent.parent / "fa")
+        seen = set()
+        result: List[Path] = []
+        for path in candidates:
+            try:
+                key = str(path.resolve())
+            except OSError:
+                continue
+            if key not in seen:
+                seen.add(key)
+                result.append(path)
+        return result
+
+    def _iter_fa_entries(self) -> List[Tuple[str, Path]]:
+        seen = set()
+        entries: List[Tuple[str, Path]] = []
+        for fa_dir in self._fa_dirs():
+            if not fa_dir.is_dir():
+                continue
+            try:
+                root_resolved = fa_dir.resolve()
+                children = sorted(fa_dir.iterdir(), key=lambda p: p.name)
+            except OSError:
+                continue
+            for child in children:
+                if child.name in seen or child.is_symlink() or not child.is_dir():
+                    continue
+                try:
+                    if child.resolve().parent != root_resolved:
+                        continue
+                except OSError:
+                    continue
+                seen.add(child.name)
+                entries.append((child.name, child))
+        return entries
+
+    def fa_analyses(self, job: Optional[str] = None) -> Dict[str, Any]:
+        target_job = job if isinstance(job, str) and job else None
+        items: List[Dict[str, Any]] = []
+        for entry_name, entry_dir in self._iter_fa_entries():
+            meta = _read_json_file(entry_dir / "analysis.json")
+            if not isinstance(meta, dict):
+                continue
+            if target_job is not None and meta.get("job") != target_job:
+                continue
+            detectors_raw = _read_json_file(entry_dir / "detectors.json")
+            detectors_count = len([d for d in detectors_raw if isinstance(d, dict)]) if isinstance(detectors_raw, list) else 0
+            classifications_count = len(_read_jsonl_file(entry_dir / "classifications.jsonl"))
+            items.append({
+                **meta,
+                "id": entry_name,
+                "detector_count": detectors_count,
+                "classification_count": classifications_count,
+            })
+        items.sort(key=lambda item: (str(item.get("started_at") or ""), item["id"]), reverse=True)
+        return {"job": target_job, "analyses": items}
+
+    def fa_analysis(self, analysis_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not isinstance(analysis_id, str) or not analysis_id:
+            return None
+        match_dir: Optional[Path] = None
+        for entry_name, entry_dir in self._iter_fa_entries():
+            if entry_name == analysis_id:
+                match_dir = entry_dir
+                break
+        if match_dir is None:
+            return None
+        meta = _read_json_file(match_dir / "analysis.json")
+        if not isinstance(meta, dict):
+            return None
+        detectors_raw = _read_json_file(match_dir / "detectors.json")
+        detectors = [d for d in detectors_raw if isinstance(d, dict)] if isinstance(detectors_raw, list) else []
+        classifications = _read_jsonl_file(match_dir / "classifications.jsonl")
+        return {
+            "analysis": {**meta, "id": analysis_id},
+            "detectors": detectors,
+            "classifications": classifications,
+            "taxonomy_zh": load_fa_taxonomy(),
+        }
+
     def job(self, name, price=None) -> Optional[Dict[str, Any]]:
         if isinstance(name, str) and RUN_JOIN in name:
             return self.joined_job(name.split(RUN_JOIN), price)
@@ -1534,6 +1665,9 @@ class Workbench:
             for repriced in [_reprice_view(base, run, entry["id"], openrouter_models)]
         }
         by_id, by_job = _profile_lookup(self.profile_records())
+        fa_list = self.fa_analyses(name)["analyses"]
+        if fa_list:
+            view["fa_analyses"] = fa_list
         return _attach_profile(view, by_id, by_job)
 
     def joined_job(self, names, price=None) -> Optional[Dict[str, Any]]:

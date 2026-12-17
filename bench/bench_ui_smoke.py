@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -24,13 +25,65 @@ from bench.harbor.viewer import server  # noqa: E402
 from bench.harbor.bench.runner import RunManager  # noqa: E402
 from bench.harbor.adapters import gaia2_cli  # noqa: E402
 from bench.tests.test_bench_workbench import fixture, wait_run  # noqa: E402
-from bench.tests.test_harbor_viewer import _job  # noqa: E402
+from bench.tests.test_harbor_viewer import _job, _trial  # noqa: E402
+
+FA_FIXTURES = Path(__file__).resolve().parent / 'tests' / 'fixtures' / 'fa'
+
+
+def smoke_fa(page, base_url: str, manager: RunManager, root: Path, http,
+             discover_screenshot: Path | None = None,
+             classify_screenshot: Path | None = None) -> None:
+    fa_job = _job(manager.jobs_dir, 'tb2-demo', 'test-model', 0)
+    _trial(fa_job, 'layout-config-recreation2__oPYUqmW', reward=0.0)
+    _trial(fa_job, 'sound-change-cascade__cei4HUY', reward=0.0)
+    shutil.copytree(FA_FIXTURES, root / 'fa', dirs_exist_ok=True)
+    http.workbench.library.sync()
+    page.set_viewport_size({'width': 1440, 'height': 1100})
+    page.goto(f'{base_url}/#/job/tb2-demo')
+    page.get_by_role('heading', name='失败分析').wait_for()
+    page.locator('.fa-list-table tbody tr').first.wait_for()
+    assert page.locator('.fa-list-table tbody tr').count() == 2
+    page.goto(f'{base_url}/#/job/tb2-demo/fa/discover-tb2-demo-20261217-055312')
+    page.locator('.fa-detector-card').first.wait_for()
+    assert page.locator('.fa-detector-card').count() == 2
+    page.get_by_text('run_cut_off_with_deliverable_unfinished', exact=True).wait_for()
+    page.get_by_text('裁判复核结论', exact=True).first.wait_for()
+    page.locator('.fa-source-box summary').first.click()
+    page.locator('.fa-source-box[open] pre').first.wait_for()
+    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'desktop fa discover overflow'
+    if discover_screenshot:
+        page.screenshot(path=str(discover_screenshot), full_page=True)
+    page.locator('.fa-hit-chip', has_text='layout-config-recreation2__oPYUqmW').first.click()
+    page.wait_for_url('**/#/job/tb2-demo/layout-config-recreation2__oPYUqmW')
+    page.goto(f'{base_url}/#/job/tb2-demo/fa/classify-tb2-demo-20261217-061500')
+    page.locator('.fa-cat-bar').wait_for()
+    assert page.locator('.fa-cat-card').count() == 3
+    assert page.locator('.fa-leaf-table tbody tr').count() == 4
+    assert page.locator('.fa-case-card:not(.fa-abstained-card)').count() == 4
+    assert page.locator('.fa-abstained-card').count() == 1
+    page.get_by_text('凑合交差', exact=True).first.wait_for()
+    page.get_by_text('弃权 · 缺少可观测性', exact=True).wait_for()
+    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'desktop fa classify overflow'
+    if classify_screenshot:
+        page.screenshot(path=str(classify_screenshot), full_page=True)
+    page.locator('.fa-case-card a.fa-trial-link', has_text='sound-change-cascade__cei4HUY').first.click()
+    page.wait_for_url('**/#/job/tb2-demo/sound-change-cascade__cei4HUY')
+    page.set_viewport_size({'width': 390, 'height': 844})
+    page.goto(f'{base_url}/#/job/tb2-demo/fa/classify-tb2-demo-20261217-061500')
+    page.locator('.fa-cat-bar').wait_for()
+    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'mobile fa classify overflow'
+    page.goto(f'{base_url}/#/job/tb2-demo/fa/discover-tb2-demo-20261217-055312')
+    page.locator('.fa-detector-card').first.wait_for()
+    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'mobile fa discover overflow'
 
 
 def main():
     from playwright.sync_api import sync_playwright
     parser = argparse.ArgumentParser()
     parser.add_argument('--screenshot', type=Path)
+    parser.add_argument('--fa-only', action='store_true')
+    parser.add_argument('--fa-discover-screenshot', type=Path)
+    parser.add_argument('--fa-classify-screenshot', type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='bench-ui-') as temp:
         root = Path(temp)
@@ -46,6 +99,14 @@ def main():
                     page = browser.new_page(viewport={'width': 1440, 'height': 1100})
                     errors = []
                     page.on('pageerror', lambda error: errors.append(str(error)))
+                    base_url = f'http://127.0.0.1:{http.server_address[1]}'
+                    if args.fa_only:
+                        smoke_fa(page, base_url, manager, root, http,
+                                 args.fa_discover_screenshot, args.fa_classify_screenshot)
+                        assert not errors, errors
+                        browser.close()
+                        print('bench UI smoke (fa): job -> discover + classify + trial links, desktop/mobile, no JS errors')
+                        return 0
                     page.goto(f'http://127.0.0.1:{http.server_address[1]}/#/new')
                     page.wait_for_url('**/#/')
                     page.get_by_role('heading', name='Profiles', exact=True).wait_for()
@@ -180,6 +241,8 @@ def main():
                     finally:
                         manager.cancel(loose)
                         wait_run(manager, loose)
+                    smoke_fa(page, base_url, manager, root, http,
+                             args.fa_discover_screenshot, args.fa_classify_screenshot)
                     page.set_viewport_size({'width': 390, 'height': 844})
                     page.goto(f'http://127.0.0.1:{http.server_address[1]}/#/new')
                     page.get_by_role('button', name='创建作业', exact=True).click()

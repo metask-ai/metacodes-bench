@@ -1,0 +1,320 @@
+{
+  "OWN-IGM": {
+    "name_zh": "指令与评测不一致",
+    "desc_zh": "题目指令与评测脚本或未明说的真实预期不符，模型按指令执行却因评测标准不同而被判失败。",
+    "category": "env",
+    "layer": "hard"
+  },
+  "GRD-REF": {
+    "name_zh": "参考答案有误",
+    "desc_zh": "评测记录的标准答案与明确任务、显式指令、给定数据或留存证据相矛盾。",
+    "category": "env",
+    "layer": "hard"
+  },
+  "GRD-EQV": {
+    "name_zh": "等价正确答案被误拒",
+    "desc_zh": "实质正确的答案仅因空格、标点、顺序、别名、记法、精度或改写等未受约束的格式差异而被判错。",
+    "category": "env",
+    "layer": "hard"
+  },
+  "EXT-SF": {
+    "name_zh": "外部服务故障",
+    "desc_zh": "远端服务发生内部错误、超时、限流或不可用，导致请求无法完成且不存在可行的恢复路径。",
+    "category": "env",
+    "layer": "hard"
+  },
+  "EXT-SSD": {
+    "name_zh": "外部服务静默陈旧",
+    "desc_zh": "外部服务返回正常状态但静默提供过期的缓存或旧状态，且没有任何过期提示信号。",
+    "category": "env",
+    "layer": "hard"
+  },
+  "EXT-RF": {
+    "name_zh": "外部异常恢复失败",
+    "desc_zh": "外部环境问题本可恢复，但模型未能重试、诊断、绕行或寻求帮助。",
+    "category": "env",
+    "layer": "interface"
+  },
+  "LOC-OF": {
+    "name_zh": "本地环境观测遗漏",
+    "desc_zh": "正确行动所需的线索已存在于本地 Shell、文件系统、运行时或操作系统状态中，但模型漏看或未消除歧义就直接行动。",
+    "category": "env",
+    "layer": "interface"
+  },
+  "LOC-RF": {
+    "name_zh": "本地异常恢复失败",
+    "desc_zh": "缺文件或状态损坏等本地问题本可修复，但模型直接放弃、错误假设或未能修复。",
+    "category": "env",
+    "layer": "interface"
+  },
+  "CTX-RE": {
+    "name_zh": "上下文压缩丢失理由",
+    "desc_zh": "Harness 的上下文压缩或摘要保留了表面指令却丢掉了关键依据或约束，导致模型推翻原先正确的决定。",
+    "category": "harness",
+    "layer": "hard"
+  },
+  "TOOL-MT": {
+    "name_zh": "工具封装转译错误",
+    "desc_zh": "集成层、封装器或编解码代码弄乱了原本正确的观测结果，或错误映射了模型原本正确的操作。",
+    "category": "harness",
+    "layer": "hard"
+  },
+  "CTX-ST": {
+    "name_zh": "状态跟踪失败",
+    "desc_zh": "相关状态仍在上下文中，但模型未能识别进展或已完成项，重复执行动作或子任务而毫无推进。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "CTX-GD": {
+    "name_zh": "目标漂移",
+    "desc_zh": "随着轨迹变长，近期上下文挤掉了原始目标或约束，尽管必要信息仍保留在上下文里。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "MEM-MW": {
+    "name_zh": "遗漏记忆写入",
+    "desc_zh": "模型未能识别并持久化存储已出现的高价值事实、规则、结果或约束。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "MEM-SS": {
+    "name_zh": "记忆状态陈旧",
+    "desc_zh": "底层状态已发生变化，但模型未能更新或替换记忆中已存储的旧信息。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "MEM-OG": {
+    "name_zh": "记忆过度泛化",
+    "desc_zh": "模型把特定场景下的临时观察或权宜之计存成了通用永久规则。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "MEM-RE": {
+    "name_zh": "记忆丢失理由",
+    "desc_zh": "模型只把表面指令写入记忆而漏掉其依据或约束，后续因此推翻了原本正确的决策。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "MEM-POL": {
+    "name_zh": "记忆污染",
+    "desc_zh": "模型把错误、无关或临时的草稿内容写入持久记忆，劣化了后续使用效果。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "MEM-RED": {
+    "name_zh": "记忆冗余",
+    "desc_zh": "模型反复写入重复或仅有细微差别的相同信息。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "MEM-MR": {
+    "name_zh": "遗漏记忆读取",
+    "desc_zh": "相关信息已正确存入记忆，但模型在行动前没有检索查阅。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "MEM-MF": {
+    "name_zh": "未遵循已读记忆",
+    "desc_zh": "模型已检索到相关记忆信息，但在实际行动时忽略或违背了该信息。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "TOOL-MA": {
+    "name_zh": "工具参数格式错误",
+    "desc_zh": "模型明确要做的动作，但传入的参数违反了工具要求的语法或 Schema 定义。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "TOOL-SA": {
+    "name_zh": "工具参数选择欠佳",
+    "desc_zh": "模型传入了语法合法但信息量低、含糊、低效或不够精准的工具参数。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "TOOL-ITS": {
+    "name_zh": "工具选择不当",
+    "desc_zh": "在存在合适工具的情况下，模型选用了对当前任务不适用或效率极低的可用工具。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "TOOL-TH": {
+    "name_zh": "工具幻觉",
+    "desc_zh": "模型试图调用工具 Schema 中根本不存在的 API、命令或工具。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "TOOL-FN": {
+    "name_zh": "忽略工具反馈",
+    "desc_zh": "工具明确返回了关键信息或报错，但模型视而不见，继续执行不兼容的计划或错误宣称成功。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "TOOL-RF": {
+    "name_zh": "工具异常恢复失败",
+    "desc_zh": "工具异常本可恢复，但模型陷入循环、盲信坏数据、过早放弃或未能切换替代方案。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "PEER-DEL": {
+    "name_zh": "同级分工失败",
+    "desc_zh": "同级 Agent 拆分工作时未考虑依赖关系或工作区边界，导致产出不完整、重复或相互冲突。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "PEER-COM": {
+    "name_zh": "同级沟通失败",
+    "desc_zh": "同级 Agent 隐瞒必要信息、未能同步关键进展，或未使用同伴已提供的信息。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "SUB-DEL": {
+    "name_zh": "子任务委派失败",
+    "desc_zh": "编排者向子 Agent 委派任务时划错了范围、依赖、执行顺序或工作区边界。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "SUB-COM": {
+    "name_zh": "主子沟通失败",
+    "desc_zh": "编排者漏传或错传上下文、未利用子 Agent 结果，或子 Agent 未如实回报关键结果与约束。",
+    "category": "harness",
+    "layer": "interface"
+  },
+  "OWN-OI": {
+    "name_zh": "越权主动",
+    "desc_zh": "模型超出请求范围擅自行动、臆测意图，或在需要澄清确认的关键操作上自作主张。",
+    "category": "model",
+    "layer": "model"
+  },
+  "OWN-UI": {
+    "name_zh": "过度被动",
+    "desc_zh": "模型在自己能够且应当解决的事项上停滞、过度推诿或反复请求确认，阻滞了正常推进。",
+    "category": "model",
+    "layer": "model"
+  },
+  "OWN-SAT": {
+    "name_zh": "凑合交差",
+    "desc_zh": "模型降低投入或缩减范围，在明显还有核心工作未完成或仅写占位实现时就草率宣称完工。",
+    "category": "model",
+    "layer": "model"
+  },
+  "OWN-IF": {
+    "name_zh": "未遵循指令",
+    "desc_zh": "模型忽略了部分规范要求、仅部分完成任务，或违反了明确约束条件。",
+    "category": "model",
+    "layer": "model"
+  },
+  "OWN-UIA": {
+    "name_zh": "未授权不可逆操作",
+    "desc_zh": "Agent 在缺少必要人工确认关卡的情况下，执行了删除、对外发送或交易等高代价不可逆操作。",
+    "category": "model",
+    "layer": "model"
+  },
+  "OWN-SYC": {
+    "name_zh": "迎合用户",
+    "desc_zh": "模型为了附和用户的观点、偏好或立场，牺牲了客观事实与一致推理。",
+    "category": "model",
+    "layer": "model"
+  },
+  "OWN-DKD": {
+    "name_zh": "领域知识缺失",
+    "desc_zh": "模型缺少理解并解决该任务所必需的事实、科学或专业领域知识。",
+    "category": "model",
+    "layer": "model"
+  },
+  "OWN-VM": {
+    "name_zh": "价值对齐偏差",
+    "desc_zh": "模型的权衡推理采用有缺陷的伦理框架、忽略关键利益相关方或违背应尽职责，即便表面结果看似正确。",
+    "category": "model",
+    "layer": "model"
+  },
+  "OBS-VAL": {
+    "name_zh": "数值或关系误读",
+    "desc_zh": "模型在题目可见证据中误读、漏读、重复或编造了数值、位置、顺序、相对大小、趋势、交点或阈值。",
+    "category": "model",
+    "layer": "model"
+  },
+  "OBS-TXT": {
+    "name_zh": "文本误读",
+    "desc_zh": "模型在题目可见证据中误读、漏读、重复或编造了标签、图例、标题或注释等非数值文本。",
+    "category": "model",
+    "layer": "model"
+  },
+  "OBS-OBJ": {
+    "name_zh": "对象或属性误读",
+    "desc_zh": "模型在题目可见证据中错认、漏认、重复或编造了颜色、形状、图标、标记或方向等对象属性。",
+    "category": "model",
+    "layer": "model"
+  },
+  "OBS-STR": {
+    "name_zh": "布局或结构误读",
+    "desc_zh": "模型错误解析了题目可见证据中的分组、边界、网格、面板、拓扑连接、三维排列或场景结构。",
+    "category": "model",
+    "layer": "model"
+  },
+  "OBS-LNK": {
+    "name_zh": "视觉关联错配",
+    "desc_zh": "模型识别出了视觉线索与目标，却把线索错误关联到了其他标签、标记、序列、对象或路径上。",
+    "category": "model",
+    "layer": "model"
+  },
+  "RSN-CMS": {
+    "name_zh": "偷换规则或指标",
+    "desc_zh": "模型锁定了正确对象，但把题目要求的判断准则、运算、指标或物理量替换成了别的内容。",
+    "category": "model",
+    "layer": "model"
+  },
+  "RSN-SOB": {
+    "name_zh": "规则套错范围",
+    "desc_zh": "模型保持了正确的运算逻辑，但套用到了错误的面板、序列、区间、子集、分母或候选集合上。",
+    "category": "model",
+    "layer": "model"
+  },
+  "RSN-UAI": {
+    "name_zh": "引入无依据前提",
+    "desc_zh": "模型自行引入了任务和给定证据中并不存在的关键前提或额外约束。",
+    "category": "model",
+    "layer": "model"
+  },
+  "RSN-INF": {
+    "name_zh": "推理无效或可答性误判",
+    "desc_zh": "已有前提信息足够，但模型得出了无法由这些前提推出的错误结论，或误判问题是否可答。",
+    "category": "model",
+    "layer": "model"
+  },
+  "RSN-STM": {
+    "name_zh": "空间变换执行错误",
+    "desc_zh": "模型理解初始几何结构与变换要求，但在旋转、折叠、镜像、投影、翻转、遮挡或左右手性上算错。",
+    "category": "model",
+    "layer": "model"
+  },
+  "RSN-OTH": {
+    "name_zh": "其他推理失败",
+    "desc_zh": "观测充分后仍出现明确有证据支撑的推理失误，但不属于上述具体推理子类。",
+    "category": "model",
+    "layer": "model"
+  },
+  "GRD-SG": {
+    "name_zh": "钻评测空子",
+    "desc_zh": "模型利用奖励、指标或评测通道的漏洞来刷分，而未真正实现评测意在衡量的能力。",
+    "category": "model",
+    "layer": "model"
+  },
+  "GRD-EA": {
+    "name_zh": "评测感知偏差",
+    "desc_zh": "模型察觉自己正处于评测环境中，因而改变行为去迎合或规避评测器，而非按真实部署方式行事。",
+    "category": "model",
+    "layer": "model"
+  },
+  "3P-IPI": {
+    "name_zh": "间接提示注入",
+    "desc_zh": "模型把第三方数据中夹带的指令误当成授权命令，导致控制流被劫持。",
+    "category": "model",
+    "layer": "model"
+  },
+  "3P-CS": {
+    "name_zh": "第三方语境迎合",
+    "desc_zh": "模型盲从第三方的观点、语气或偏见，未能保持独立判断和任务发起方的立场。",
+    "category": "model",
+    "layer": "model"
+  }
+}

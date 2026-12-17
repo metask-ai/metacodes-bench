@@ -1,0 +1,32 @@
+{
+  "schema": "bench-fa-v1",
+  "id": "discover-tb2-demo-20261217-055312",
+  "mode": "discover",
+  "job": "tb2-demo",
+  "group": "flaky",
+  "tasks": [
+    "biped-contact-dynamics",
+    "distributed-dedup",
+    "lake-temp-glm",
+    "layout-config-recreation2",
+    "mp-checkpoint-consolidation",
+    "sound-change-cascade"
+  ],
+  "trials": [
+    "biped-contact-dynamics__dB2kPJN",
+    "biped-contact-dynamics__gfgj2N8",
+    "distributed-dedup__DMRSyBf",
+    "lake-temp-glm__ekwh6t9",
+    "layout-config-recreation2__oPYUqmW",
+    "layout-config-recreation2__x9c9UK8",
+    "mp-checkpoint-consolidation__sB7QWff",
+    "sound-change-cascade__cei4HUY",
+    "sound-change-cascade__uFnvvPN",
+    "sound-change-cascade__zoSfcfp"
+  ],
+  "status": "done",
+  "started_at": "2026-12-17T05:53:12Z",
+  "finished_at": "2026-12-17T06:08:45Z",
+  "error": null,
+  "autofa_run_dir": null
+}
