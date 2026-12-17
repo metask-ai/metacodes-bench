@@ -1189,7 +1189,7 @@ class ProfileManager:
                     continue
                 if task in merged:
                     prev_name, prev = merged[task]
-                    if prev_name in resumed and prev["valid"] > 0 and cur["trials"] < target_attempts:
+                    if prev_name in resumed and prev["valid"] > 0 and cur["trials"] < target_attempts and prev["valid"] + cur["trials"] <= target_attempts:
                         merged[task] = (name, {
                             "valid": prev["valid"] + cur["valid"],
                             "trials": prev["valid"] + cur["trials"],
