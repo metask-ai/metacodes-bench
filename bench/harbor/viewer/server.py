@@ -32,6 +32,9 @@ from bench.harbor.store.backend import json_text
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC = {
+    "/autofa": ("autofa.html", "text/html; charset=utf-8"),
+    "/autofa.css": ("autofa.css", "text/css; charset=utf-8"),
+    "/autofa.js": ("autofa.js", "text/javascript; charset=utf-8"),
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/viewer.css": ("viewer.css", "text/css; charset=utf-8"),
@@ -139,7 +142,11 @@ def make_handler(workbench: Workbench, public_url=None):
                 if not 0 < length <= limit or self.headers.get_content_type() != "application/json":
                     raise ValueError(f"需要 application/json（不超过 {limit // 1024}KB）")
                 payload = json.loads(self.rfile.read(length))
-                if path == "/api/runs":
+                if path == "/api/fa/start" and isinstance(payload, dict):
+                    self.send_json(workbench.fa_board.start(payload), 202)
+                elif path == "/api/fa/review" and isinstance(payload, dict):
+                    self.send_json(workbench.fa_board.review(payload))
+                elif path == "/api/runs":
                     self.send_json(workbench.launch(payload), 202)
                 elif path == "/api/profiles/run":
                     self.send_json(workbench.queue_profile(payload), 202)
@@ -308,6 +315,16 @@ def make_handler(workbench: Workbench, public_url=None):
                 self.send_json({**value, "can_run": self.authorized()})
             elif path == "/api/job":
                 self.send_found(workbench.job(query.get("name", ""), price=query.get("price")), "no such job")
+            elif path == "/api/fa/matrix":
+                try:
+                    self.send_json(workbench.fa_board.matrix(query.get("suite"), query.get("model"), query))
+                except ValueError as exc:
+                    self.send_json({"error": str(exc)}, 400)
+            elif path == "/api/fa/steps":
+                self.send_found(workbench.fa_board.preview(query.get("job"), query.get("trial"), query.get("step")),
+                                "no such trial")
+            elif path == "/api/fa/status":
+                self.send_json(workbench.fa_board.status())
             elif path == "/api/fa/analyses":
                 self.send_json(workbench.fa_analyses(query.get("job")))
             elif path == "/api/fa/analysis":

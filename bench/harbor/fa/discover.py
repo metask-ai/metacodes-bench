@@ -195,24 +195,29 @@ def summarize(directory: Path, entries: List[Dict[str, Any]]) -> None:
 
 
 def discover(args, root: Path, store, jobs_dir: Path) -> int:
-    from autofa.mcp.runtime import load_runtime_from_run
-
     with tempfile.TemporaryDirectory(prefix="bench-fa-") as temp:
         exported = runner.export_trials(args.job, args.group, args.task, args.limit,
                                         store=store, jobs_dir=jobs_dir, out=Path(temp))
-        print(f"已导出 {len(exported['trials'])} 个 trial（{len(exported['tasks'])} 道任务），开始探索（最多 {args.rounds} 轮）")
-        directory = runner.results_dir(root, "discover", args.job, group=args.group,
-                                       tasks=exported["tasks"], trials=exported["trials"])
-        with recorded(directory) as record:
-            run = explore(exported["dir"], args.rounds, args.workers)
-            run_dir = run.run_dir()
-            record["autofa_run_dir"] = str(run_dir)
-            hits, trials = scan(load_runtime_from_run(run), trial_tasks(exported["dir"]))
-            library = json.loads((run_dir / "library.json").read_text(encoding="utf-8"))
-            entries = detector_entries(library, hits, judge_reviews(run_dir, library, trials))
-            atomic_json(directory / "detectors.json", entries)
-    summarize(directory, entries)
+        run_discovery(root, args.job, exported, args.group, args.rounds, args.workers)
     return 0
+
+
+def run_discovery(root, job, exported, group, rounds, workers):
+    from autofa.mcp.runtime import load_runtime_from_run
+
+    print(f"已导出 {len(exported['trials'])} 个 trial（{len(exported['tasks'])} 道任务），开始探索（最多 {rounds} 轮）")
+    directory = runner.results_dir(root, "discover", job, group=group,
+                                   tasks=exported["tasks"], trials=exported["trials"])
+    with recorded(directory) as record:
+        run = explore(exported["dir"], rounds, workers)
+        run_dir = run.run_dir()
+        record["autofa_run_dir"] = str(run_dir)
+        hits, trials = scan(load_runtime_from_run(run), trial_tasks(exported["dir"]))
+        library = json.loads((run_dir / "library.json").read_text(encoding="utf-8"))
+        entries = detector_entries(library, hits, judge_reviews(run_dir, library, trials))
+        atomic_json(directory / "detectors.json", entries)
+    summarize(directory, entries)
+    return directory
 
 
 def detect(args, root: Path, store, jobs_dir: Path) -> int:
@@ -223,16 +228,21 @@ def detect(args, root: Path, store, jobs_dir: Path) -> int:
     with tempfile.TemporaryDirectory(prefix="bench-fa-") as temp:
         exported = runner.export_trials(args.job, args.group, args.task, args.limit,
                                         store=store, jobs_dir=jobs_dir, out=Path(temp))
-        print(f"已导出 {len(exported['trials'])} 个 trial（{len(exported['tasks'])} 道任务），运行 {source['id']} 的检测器")
-        directory = runner.results_dir(root, "detect", args.job, group=args.group,
-                                       tasks=exported["tasks"], trials=exported["trials"])
-        with recorded(directory) as record:
-            runtime, ratings = rerun(exported["dir"], library)
-            record["autofa_run_dir"] = str(runtime.run.run_dir())
-            hits, _trials = scan(runtime, trial_tasks(exported["dir"]))
-            entries = detector_entries(runtime.library.to_dict(), hits, {})
-            for entry in entries:
-                entry["rating"] = ratings[entry["name"]]
-            atomic_json(directory / "detectors.json", entries)
-    summarize(directory, entries)
+        run_detection(root, args.job, exported, args.group, source, library)
     return 0
+
+
+def run_detection(root, job, exported, group, source, library):
+    print(f"已导出 {len(exported['trials'])} 个 trial（{len(exported['tasks'])} 道任务），运行 {source['id']} 的检测器")
+    directory = runner.results_dir(root, "detect", job, group=group,
+                                   tasks=exported["tasks"], trials=exported["trials"])
+    with recorded(directory) as record:
+        runtime, ratings = rerun(exported["dir"], library)
+        record["autofa_run_dir"] = str(runtime.run.run_dir())
+        hits, _trials = scan(runtime, trial_tasks(exported["dir"]))
+        entries = detector_entries(runtime.library.to_dict(), hits, {})
+        for entry in entries:
+            entry["rating"] = ratings[entry["name"]]
+        atomic_json(directory / "detectors.json", entries)
+    summarize(directory, entries)
+    return directory

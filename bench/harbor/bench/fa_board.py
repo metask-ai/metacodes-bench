@@ -1,0 +1,369 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import threading
+import uuid
+from collections import defaultdict
+
+from bench.harbor.bench import data
+from bench.harbor.bench.runner import ACTIVE, atomic_json, worker_lock_held
+from bench.harbor.store import ingest
+
+TRIAL_FIELDS = ("task", "job", "trial", "attempt_number", "status", "cause", "turns", "tool_calls")
+AGENTS = ("claude-code", "codex", "pi", "metacodes")
+PROVIDER_OUTAGES = {
+    "provider:rate_limit",
+    "provider:overloaded",
+    "provider:server_error",
+    "provider:connection",
+    "provider:stalled",
+}
+
+
+def environment(row):
+    if row["status"] != "invalid":
+        return None
+    reason = data.cause_code("invalid", row.get("cause")) or ""
+    if reason in PROVIDER_OUTAGES or reason in {"environment:image_pull", "environment:apt_mirror"}:
+        return "EXT-SF"
+    if reason.startswith("environment:"):
+        return "env"
+    return None
+
+
+def read(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def selection(records):
+    from bench.harbor.bench.profiles import item_runs
+
+    groups = defaultdict(lambda: defaultdict(list))
+    for record in records:
+        harness = (record.get("harness") or {}).get("name") or "metacodes"
+        if harness not in AGENTS:
+            continue
+        scopes = defaultdict(list)
+        for item in record.get("items", []):
+            if not item.get("model"):
+                continue
+            for suite in [item["suite"], *(item.get("shared_tasks") or {})]:
+                scopes[suite, item["model"]].append(item)
+        for key, items in scopes.items():
+            if any(item_runs(i) for i in items):
+                groups[key][harness].append({**record, "items": items})
+    return groups
+
+
+def projected(record, views, key, latest_results):
+    latest, _ = latest_results(record, views)
+    attempts = []
+    for (suite, model, task), (_, name, rows) in latest.items():
+        if (suite, model) != key:
+            continue
+        for row in rows:
+            attempts.append({**row, "task": task, "job": row.get("job") or name})
+    return attempts
+
+
+def load_results(workbench, trials):
+    index = {(row["job"], row["trial"]): row for row in trials}
+    jobs = {job for job, _ in index}
+    patterns = []
+    for summary in workbench.fa_analyses()["analyses"]:
+        job = summary.get("job")
+        if job not in jobs:
+            continue
+        result = workbench.fa_analysis(summary["id"])
+        if not result:
+            continue
+        for finding in result["classifications"]:
+            row = index.get((job, finding.get("trial")))
+            if row is not None and "finding" not in row:
+                row["finding"] = finding
+                row["analysis"] = summary["id"]
+        for detector in result["detectors"]:
+            hits = [
+                hit.get("trial")
+                for hit in detector.get("hits") or []
+                if isinstance(hit, dict) and (job, hit.get("trial")) in index
+            ]
+            if hits:
+                patterns.append(
+                    {
+                        "job": job,
+                        "analysis": summary["id"],
+                        "hits": hits,
+                        "name": detector.get("name"),
+                        "description": detector.get("description"),
+                        "mechanism": detector.get("mechanism"),
+                        "rating": detector.get("rating"),
+                    }
+                )
+    return patterns
+
+
+def classify_row(row, taxonomy, override):
+    status = row["status"]
+    if status in ("pass", "running"):
+        return status, "bench"
+    if override in taxonomy or override == "review":
+        return override, "manual"
+    rule = environment(row)
+    if rule:
+        return rule, "rule"
+    if "finding" in row:
+        code = row["finding"].get("code")
+        return (code if code in taxonomy else "review"), "autofa"
+    if status == "invalid" and not row.get("turns") and not row.get("tool_calls"):
+        return "review", "missing"
+    return "wait", "pending"
+
+
+class Board:
+    def __init__(self, workbench):
+        self.wb = workbench
+        self.lock = threading.Lock()
+        self.process = None
+
+    @property
+    def root(self):
+        dirs = self.wb._fa_dirs()
+        return dirs[0] if dirs else None
+
+    def status(self):
+        if not self.root:
+            return {}
+        state = read(self.root / "batch.json")
+        if state.get("running") and not worker_lock_held(self.root, "batch"):
+            if self.process is None or self.process.poll() is not None:
+                return {**state, "running": False, "error": "分析已中断，可重新分析剩余记录"}
+        return state
+
+    def matrix(self, suite=None, model=None, profiles=None):
+        from bench.harbor.bench.profiles import ITEM_DONE, item_runs
+        from bench.harbor.bench.workbench import latest_results, load_fa_taxonomy, suite_name
+
+        if any(v is not None and not isinstance(v, str) for v in (suite, model)):
+            raise ValueError("无效的评测集或模型")
+        profiles = profiles or {}
+        if not isinstance(profiles, dict):
+            raise ValueError("无效的 Profile")
+        self.wb.library.maybe_sync()
+        groups = selection(self.wb.profile_records())
+        options = [
+            {"suite": s, "label": suite_name(s), "model": m}
+            for s, m in sorted(groups, key=lambda key: (-len(groups[key]), key[0] != "terminal-bench-4.1", key))
+        ]
+        if not options:
+            return {"options": [], "refresh": self.status()}
+        key = (suite, model) if suite or model else (options[0]["suite"], options[0]["model"])
+        if key not in groups:
+            raise ValueError("该评测集或模型已经不存在")
+        candidates = groups[key]
+        names = {
+            name
+            for records in candidates.values()
+            for profile in records
+            for item in profile["items"]
+            for name in item_runs(item)
+            if ingest.safe_name(name)
+        }
+        runs = self.wb.result_records()
+        stored = self.wb.library.stored_views(sorted(names))
+        hidden = self.wb.library.worker_only()
+        views = {}
+        for name in stored:
+            run = runs.get(name) or {}
+            if run.get("model") and run["model"] != key[1]:
+                continue
+            if run.get("result_owner"):
+                snapshot = run.get("worker_summary") or {}
+                if (
+                    snapshot.get("store_id") != self.wb.library.store.identity()
+                    or snapshot.get("source") != stored[name][0]
+                ):
+                    continue
+            view = self.wb.job_view(name, runs=runs, stored=stored, hidden=hidden)
+            if view:
+                views[name] = view
+        trials, sources = [], []
+        for agent in AGENTS:
+            choices = [(projected(record, views, key, latest_results), record) for record in candidates[agent]]
+            if not choices:
+                continue
+            options_for_agent = [
+                {"id": rec["id"], "name": rec.get("name") or rec["id"], "tasks": len({r["task"] for r in rows})}
+                for rows, rec in choices
+            ]
+            if profiles.get(agent):
+                choices = [pair for pair in choices if pair[1]["id"] == profiles[agent]]
+                if not choices:
+                    raise ValueError("选中的 Profile 不属于该评测组")
+            attempts, record = max(
+                choices,
+                key=lambda pair: (
+                    len({r["task"] for r in pair[0]}),
+                    pair[1].get("created_at") or "",
+                    pair[1]["id"],
+                ),
+            )
+            complete = bool(attempts) and all(i.get("status") in ITEM_DONE for i in record["items"])
+            for r in attempts:
+                job = r["job"]
+                if (
+                    views[job].get("running")
+                    or (runs.get(job) or {}).get("status") in ACTIVE
+                    or r["status"] == "running"
+                ):
+                    complete = False
+                trials.append({"agent": agent, **{k: r.get(k) for k in TRIAL_FIELDS}})
+            sources.append(
+                {"agent": agent, "profile": record["id"], "complete": complete, "options": options_for_agent}
+            )
+        patterns = load_results(self.wb, trials)
+        taxonomy = load_fa_taxonomy()
+        overrides = read(self.root / "reviews.json") if self.root else {}
+        for r in trials:
+            override = overrides.get(r["job"], {}).get(r["trial"])
+            r["code"], r["source"] = classify_row(r, taxonomy, override)
+            category = taxonomy.get(r["code"], {}).get("category", r["code"])
+            r["scannable"] = (
+                category not in ("env", "running")
+                and not environment(r)
+                and (r["status"] != "invalid" or bool(r["turns"] or r["tool_calls"]))
+            )
+        ready = len(sources) == len(AGENTS) and all(s["complete"] for s in sources)
+        task_sets = [{r["task"] for r in trials if r["agent"] == a} for a in AGENTS]
+        reason = ""
+        if not ready:
+            reason = "等待四个 Agent 完成评测并同步到数据库"
+        elif any(tasks != task_sets[0] for tasks in task_sets):
+            reason = "四个 Agent 的评测题目不一致，请先补齐缺题"
+        elif not self.wb.can_launch:
+            reason = "当前工作台为只读模式"
+        elif os.name == "nt":
+            reason = "AutoFA 依赖 fcntl，请在 Linux 或 macOS 工作台启动分析"
+        elif (
+            sys.version_info < (3, 12)
+            or self.root.resolve() != (self.wb.manager.config_path.parent / "fa").resolve()
+        ):
+            reason = "启动分析需要标准工作台目录和 Python 3.12+"
+        signature = digest(
+            [
+                key,
+                sorted(
+                    (r["agent"], r["task"], r["job"], r["trial"], r["status"], r["code"], r["scannable"])
+                    for r in trials
+                ),
+            ]
+        )
+        return {
+            "suite": key[0],
+            "model": key[1],
+            "options": options,
+            "sources": sources,
+            "trials": trials,
+            "patterns": patterns,
+            "taxonomy": taxonomy,
+            "can_edit": self.wb.can_launch,
+            "blocked": reason,
+            "signature": signature,
+            "refresh": self.status(),
+        }
+
+    def preview(self, job, trial, critical):
+        detail = self.wb.trial(job, trial)
+        if not detail:
+            return None
+        steps = detail.get("steps") or []
+        index = next((i for i, step in enumerate(steps) if str(step.get("id")) == critical), None)
+        start = max(0, len(steps) - 4)
+        if index is not None:
+            start = min(start, max(0, index - 1))
+        result = []
+        for step in steps[start : start + 4]:
+            parts = [step.get("message")]
+            parts.extend(c.get("name") for c in step.get("tool_calls") or [])
+            parts.extend(o.get("content") or o.get("text") for o in step.get("observations") or [])
+            text = " · ".join(str(part) for part in parts if part)
+            result.append({"id": step.get("id"), "source": step.get("source"), "text": text[:501]})
+        return {"steps": result}
+
+    def review(self, payload):
+        from bench.harbor.bench.workbench import load_fa_taxonomy
+
+        job, trial, code = (payload.get(k) for k in ("job", "trial", "code"))
+        if not self.wb.can_launch or not ingest.safe_name(job) or not ingest.safe_name(trial):
+            raise ValueError("无效的作业或 Trace")
+        if "code" not in payload or code not in (None, "review", *load_fa_taxonomy()):
+            raise ValueError("未知的 AutoFA 分类")
+        detail = self.wb.trial(job, trial)
+        if not detail or detail["row"]["status"] in ("pass", "running"):
+            raise ValueError("只能复核已结束的失败记录")
+        with self.lock:
+            path = self.root / "reviews.json"
+            reviews = read(path)
+            items = reviews.setdefault(job, {})
+            if code is None:
+                items.pop(trial, None)
+            else:
+                items[trial] = code
+            atomic_json(path, reviews)
+        return {"ok": True}
+
+    def start(self, payload):
+        if not self.wb.can_launch:
+            raise ValueError("当前工作台为只读模式")
+        with self.lock:
+            if self.status().get("running"):
+                raise ValueError("已有分析在运行")
+            board = self.matrix(payload.get("suite"), payload.get("model"), payload.get("profiles"))
+            if not board["options"] or board["signature"] != payload.get("signature"):
+                raise ValueError("评测数据已变化，请刷新后重新确认")
+            if board["blocked"]:
+                raise ValueError(board["blocked"])
+            discover = payload.get("discover") is True
+            jobs = defaultdict(list)
+            for row in board["trials"]:
+                if row["code"] == "wait" or (discover and row["scannable"]):
+                    jobs[row["job"]].append({k: row[k] for k in ("trial", "task", "code")})
+            if not any(r["code"] != "pass" for rows in jobs.values() for r in rows):
+                raise ValueError("没有待分析的失败 Trace")
+            batch = uuid.uuid4().hex
+            plan = self.root / "batches" / batch / "plan.json"
+            atomic_json(plan, {"jobs": jobs, "discover": discover})
+            state = {
+                "id": batch,
+                "running": True,
+                "stage": "准备分析",
+                "suite": board["suite"],
+                "model": board["model"],
+            }
+            atomic_json(self.root / "batch.json", state)
+            with (plan.parent / "worker.log").open("wb") as log:
+                self.process = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "bench.harbor.fa.batch",
+                        str(self.wb.manager.config_path.absolute()),
+                        batch,
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+            return state

@@ -158,13 +158,17 @@ def finish(directory: Path, error: Optional[str] = None) -> None:
 
 def run(args, root: Path, store, jobs_dir: Path) -> int:
     directory = prepare(args, root, store, jobs_dir)
+    return run_prepared(directory, args.job, args.workers)
+
+
+def run_prepared(directory: Path, job: str, workers: int) -> int:
     analysis = update(directory, status="running", error=None, finished_at=None,
                       autofa_run_dir=str(directory / "autofa"))
-    job_dir = directory / "input" / args.job
+    job_dir = directory / "input" / job
     work = directory / "autofa"
     work.mkdir(parents=True, exist_ok=True)
     config = work / "classify.yaml"
-    config.write_text(yaml.safe_dump(autofa_config(job_dir, work, len(analysis["trials"]), args.workers),
+    config.write_text(yaml.safe_dump(autofa_config(job_dir, work, len(analysis["trials"]), workers),
                                      allow_unicode=True, sort_keys=False), encoding="utf-8")
     print(f"归因 {len(analysis['trials'])} 个失败 trial；结果目录：{directory}", flush=True)
     status = subprocess.run([sys.executable, "-m", "bench.harbor.fa.classify", str(config)],

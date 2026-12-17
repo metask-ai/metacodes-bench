@@ -1,0 +1,1056 @@
+'use strict';
+const icons = {
+  play: 'M6 4v16l13-8Z',
+  right: 'm9 5 7 7-7 7',
+  x: 'M5 5l14 14M19 5 5 19',
+  reset: 'M4 4v6h6M4 10a8 8 0 1 1 1 7',
+  arrow: 'M4 12h16m-6-6 6 6-6 6',
+  back: 'M20 12H4m6 6-6-6 6-6',
+  theme:
+    'M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.5 1.5m11.2 11.2 1.5 1.5M4.9 19.1l1.5-1.5M17.6 6.4l1.5-1.5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
+  moon: 'M20.7 14A9 9 0 0 1 10 3.3 9 9 0 1 0 20.7 14Z',
+  model: 'M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5m-9 5v10',
+  env: 'M4 4h16v6H4zM4 14h16v6H4zM7 7h1M7 17h1',
+  harness: 'M3 3h6v6H3zM15 15h6v6h-6zM6 9v6a3 3 0 0 0 3 3h6M15 6h5m-2.5-2.5v5',
+  pass: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',
+  review: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5m0 4h.01',
+  wait: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+  scope: 'M3 4h18v16H3zM8 4v16M3 10h18M3 15h18',
+  duel: 'M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4',
+  steps: 'M4 4h16v16H4zM12 4v16M7 8h2m6 0h2M7 12h2m6 0h2',
+  graph: 'M4 18V9m5 9V4m6 14v-7m5 7V7',
+  waves: 'M2 12h4l3-8 5 16 3-8h5',
+};
+const agents = ['claude-code', 'codex', 'pi', 'metacodes'];
+const names = ['Claude Code', 'Codex', 'Pi', 'MetaCodes'];
+const categories = {
+  pass: '通过',
+  env: '环境',
+  model: '模型',
+  harness: 'Harness',
+  review: '待复核',
+  wait: '待分析',
+  running: '运行中',
+};
+const gaps = {
+  loss: '仅对照通过',
+  gain: '仅目标通过',
+  both: '共同通过',
+  failed: '共同失败',
+  excluded: '环境影响',
+  missing: '缺测 / 无效',
+};
+const app = document.getElementById('app'),
+  modal = document.querySelector('dialog');
+let board,
+  rows = [],
+  patterns = [],
+  view = 1,
+  axis = 'tasks',
+  sort = 'default',
+  target = 3,
+  baseline = 0;
+let selected,
+  other,
+  criteria = {},
+  loading = 0,
+  timer,
+  poll;
+const fmt = (n) => String(n).padStart(2, '0');
+const pct = (n, total) => (total ? Math.round((n * 100) / total) + '%' : '—');
+const cat = (r) => board.taxonomy[r.code]?.category || r.code;
+const label = (r) => board.taxonomy[r.code]?.name_zh || categories[cat(r)];
+const count = (k, items = board.trials) => items.filter((r) => cat(r) === k).length;
+const keys = () => Object.keys(categories).filter((k) => count(k));
+const title = (r) => r.task + ' · 第 ' + r.attempt + ' 次';
+const traceUrl = (r) => '/#/job/' + encodeURIComponent(r.job) + '/' + encodeURIComponent(r.trial);
+function h(tag, cls, ...children) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  el.append(...children.flat().filter((c) => c != null && c !== false));
+  return el;
+}
+const div = (cls, ...children) => h('div', cls, ...children);
+const small = (text) => h('small', '', text);
+const bold = (text) => h('b', '', text);
+const color = (el, k) => {
+  el.style.setProperty('--color', 'var(--' + k + ')');
+  return el;
+};
+const dot = (k) => color(h('i', 'dot'), k);
+const tag = (k, text = categories[k]) => color(h('span', 'tag', text), k);
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('d', icons[name === 'running' ? 'wait' : name]);
+  svg.append(path);
+  return svg;
+}
+function button(cls, fn, ...children) {
+  const b = h('button', cls, ...children);
+  b.onclick = fn;
+  return b;
+}
+function link(href, ...children) {
+  const a = h('a', 'link', ...children);
+  a.href = href;
+  return a;
+}
+function menu(name, items, current, change) {
+  const el = h('select', '');
+  el.setAttribute('aria-label', name);
+  for (const [id, text] of items) el.add(new Option(text, id, false, id === current));
+  el.onchange = () => change(items[el.selectedIndex][0]);
+  return el;
+}
+function agentSelect(name, current, exclude, fn) {
+  return menu(
+    name,
+    names.map((n, i) => [i, n]).filter(([i]) => i !== exclude),
+    current,
+    fn,
+  );
+}
+function actor(a) {
+  const mark = h('span', 'monogram a' + a, ['C', '›_', 'π', 'M'][a]);
+  mark.setAttribute('aria-hidden', 'true');
+  const el = h('span', 'actor', mark, names[a]);
+  el.title = board.sources.find((s) => s.agent === agents[a])?.profile || '本组暂无该 Agent';
+  return el;
+}
+function notify(text) {
+  const toast = document.getElementById('toast');
+  toast.textContent = text;
+  clearTimeout(timer);
+  timer = setTimeout(() => toast.replaceChildren(), 5000);
+}
+async function api(url, payload) {
+  const res = await fetch(
+    url,
+    payload ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {},
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || '请求失败');
+  return data;
+}
+function popup(text, content, short = false) {
+  modal.className = short ? 'short' : '';
+  const close = button('x', () => modal.close(), icon('x'));
+  close.setAttribute('aria-label', '关闭');
+  const head = h('h2', '', text);
+  head.id = 'dialog-title';
+  modal.replaceChildren(div('row between', head, close), content);
+  if (!modal.open) modal.showModal();
+  modal.scrollTop = 0;
+}
+function prepare() {
+  const grouped = new Map(),
+    lookup = new Map();
+  for (const r of board.trials) {
+    r.a = agents.indexOf(r.agent);
+    r.key = JSON.stringify([r.job, r.trial]);
+    lookup.set(r.key, r);
+    if (!grouped.has(r.task)) grouped.set(r.task, [[], [], [], []]);
+    grouped.get(r.task)[r.a].push(r);
+  }
+  rows = [];
+  for (const [task, lists] of grouped) {
+    const attempts = new Map();
+    for (const list of lists) {
+      list.sort((x, y) => (x.attempt_number || 0) - (y.attempt_number || 0) || x.trial.localeCompare(y.trial));
+      for (const r of list) {
+        let n = r.attempt_number || 1;
+        while (attempts.get(n)?.cells[r.a]) n++;
+        if (!attempts.has(n)) attempts.set(n, { task, n, cells: Array(4).fill(null) });
+        r.row = attempts.get(n);
+        r.attempt = n;
+        r.row.cells[r.a] = r;
+      }
+    }
+    rows.push(...[...attempts.values()].sort((a, b) => a.n - b.n));
+  }
+  rows.sort((a, b) => a.task.localeCompare(b.task) || a.n - b.n);
+  rows.forEach((row, i) => (row.index = i));
+  const modes = new Map();
+  for (const p of board.patterns) {
+    const key = JSON.stringify([p.name, p.mechanism]);
+    if (!modes.has(key)) modes.set(key, { ...p, key, items: new Set() });
+    for (const t of p.hits) {
+      const r = lookup.get(JSON.stringify([p.job, t]));
+      if (r) modes.get(key).items.add(r);
+    }
+  }
+  patterns = [...modes.values()].sort((a, b) => b.items.size - a.items.size);
+  if (criteria.pattern && !modes.has(criteria.pattern)) criteria = {};
+  selected = lookup.get(selected?.key);
+}
+function matches(r) {
+  const { kind, code, agent, pattern } = criteria;
+  return (
+    r &&
+    (!kind || cat(r) === kind) &&
+    (!code || code === r.code) &&
+    (agent == null || r.a === agent) &&
+    (!pattern || patterns.some((p) => p.key === pattern && p.items.has(r)))
+  );
+}
+function outcome(row) {
+  const a = row.cells[target],
+    b = row.cells[baseline];
+  if (!a || !b || [cat(a), cat(b)].includes('running')) return 'missing';
+  if ([cat(a), cat(b)].includes('env')) return 'excluded';
+  if (a.status === 'invalid' || b.status === 'invalid') return 'missing';
+  if (cat(a) === 'pass') return cat(b) === 'pass' ? 'both' : 'gain';
+  return cat(b) === 'pass' ? 'loss' : 'failed';
+}
+const canDiscover = () => board.trials.some((r) => r.scannable && r.code !== 'pass');
+const profileIds = () => Object.fromEntries(board.sources.map((s) => [s.agent, s.profile]));
+const passed = (row) => count('pass', row.cells.filter(Boolean));
+function visible() {
+  const result = rows.filter((row) => (!criteria.gap || outcome(row) === criteria.gap) && row.cells.some(matches));
+  if (sort === 'fails') {
+    const failed = (row) => row.cells.filter((r) => r && !['running', 'pass'].includes(cat(r))).length;
+    result.sort((a, b) => failed(b) - failed(a));
+  }
+  if (sort === 'attempt') result.sort((a, b) => a.n - b.n);
+  return result;
+}
+function filter(next) {
+  criteria = next;
+  if (!matches(selected)) selected = null;
+  render();
+  const area = document.querySelector('.gridbox,.inspection');
+  if (area && (area.getBoundingClientRect().top < 0 || area.getBoundingClientRect().top > innerHeight * 0.7))
+    area.scrollIntoView();
+}
+function filters() {
+  return div(
+    'filters',
+    button(!Object.keys(criteria).length ? 'active' : '', () => filter({}), '全部', h('em', '', board.trials.length)),
+    keys().map((k) =>
+      button(
+        criteria.kind === k ? 'active' : '',
+        () => filter({ kind: k }),
+        color(h('span', '', icon(k)), k),
+        categories[k],
+        h('em', '', count(k)),
+      ),
+    ),
+  );
+}
+function selection() {
+  if (!Object.keys(criteria).length) return null;
+  const c = criteria;
+  return div(
+    'selection between',
+    h(
+      'span',
+      '',
+      [gaps[c.gap], names[c.agent], categories[c.kind], c.code, patterns.find((p) => p.key === c.pattern)?.name]
+        .filter(Boolean)
+        .join(' · '),
+      '　',
+      visible().length,
+      ' 行',
+    ),
+    button('link', () => filter({}), '清除', icon('x')),
+  );
+}
+function sorting() {
+  return menu(
+    '排序',
+    [
+      ['default', '按题目'],
+      ['fails', '失败最多'],
+      ['attempt', '按尝试序号'],
+    ],
+    sort,
+    (value) => {
+      sort = value;
+      render();
+    },
+  );
+}
+function patternButton() {
+  return button('btn', () => showPatterns(patterns[0]), icon('waves'), '错误模式', h('em', '', patterns.length));
+}
+function matrix(data, order = [0, 1, 2, 3]) {
+  if (!data.length)
+    return div(
+      'empty stack',
+      '没有匹配记录',
+      button('btn', () => filter({}), '清除筛选'),
+    );
+  const col = (a) => (view === 2 && a === target ? 'focused' : '');
+  const head = h(
+    'tr',
+    '',
+    h('th', '', '任务 / 尝试'),
+    order.map((a) => h('th', col(a), actor(a))),
+    view === 1 && h('th', '', '通过数'),
+  );
+  const body = data.map((row) => {
+    const cells = order.map((a) => {
+      const r = row.cells[a];
+      const name = h('span', 'mobile', names[a]);
+      if (!r) return h('td', col(a), div('cell muted', name, '缺测'));
+      const k = cat(r);
+      const value = view === 3 && board.taxonomy[r.code] ? h('span', 'mono', r.code) : label(r);
+      const b = button(
+        'cell ' + k + (matches(r) ? '' : ' dim') + (view === 3 && selected === r ? ' chosen' : ''),
+        () => (view === 3 ? pick(r) : detail(r)),
+        name,
+        h('span', 'value', icon(k), value, r.source === 'manual' && h('sup', '', '人工')),
+      );
+      b.title = names[a] + ' · ' + title(r) + ' · ' + label(r) + ' · ' + r.code;
+      b.setAttribute('aria-label', b.title);
+      return h('td', col(a), color(b, k));
+    });
+    return h(
+      'tr',
+      view === 3 && selected?.row === row ? 'current' : '',
+      h('td', 'name', h('span', 'serial', fmt(row.index + 1)), row.task, small(' #' + row.n)),
+      cells,
+      view === 1 && h('td', 'ratio', bold(passed(row)), ' / ' + row.cells.filter(Boolean).length),
+    );
+  });
+  return h('table', 'matrix', h('thead', '', head), h('tbody', '', body));
+}
+function distribution() {
+  const total = board.trials.length,
+    ks = keys();
+  const dial = div('dial', div('', bold(total), small('条 Trace')));
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 148 148');
+  let offset = 0;
+  const legend = ks.map((k) => {
+    const size = count(k),
+      n = (size * 100) / total;
+    const circle = document.createElementNS(svg.namespaceURI, 'circle');
+    for (const [attr, v] of Object.entries({
+      cx: 74,
+      cy: 74,
+      r: 61,
+      pathLength: 100,
+      fill: 'none',
+      stroke: 'var(--' + k + ')',
+      'stroke-width': 12,
+      'stroke-dasharray': n - Math.min(n * 0.2, 0.65) + ' 100',
+      'stroke-dashoffset': -offset,
+    }))
+      circle.setAttribute(attr, v);
+    svg.append(circle);
+    offset += n;
+    return button(
+      'key',
+      () => filter({ kind: k }),
+      dot(k),
+      h('span', '', categories[k]),
+      bold(size),
+      small(pct(size, total)),
+    );
+  });
+  dial.prepend(svg);
+  const tracks = names.map((_, a) => {
+    const set = board.trials.filter((r) => r.a === a),
+      num = count('pass', set);
+    const bars = ks
+      .filter((k) => count(k, set))
+      .map((k) => {
+        const bar = color(
+          button('bar', () => filter({ agent: a, kind: k })),
+          k,
+        );
+        bar.style.flex = count(k, set);
+        bar.title = names[a] + ' · ' + categories[k] + ' ' + count(k, set);
+        bar.setAttribute('aria-label', bar.title);
+        return bar;
+      });
+    return div(
+      'track',
+      actor(a),
+      div('strip', bars),
+      h('span', 'rate', num + '/' + set.length),
+      bold(pct(num, set.length)),
+    );
+  });
+  return div(
+    'summary panel',
+    div('aggregate', dial, div('legend', legend)),
+    div('ranking', div('between', h('h2', '', 'Agent 表现'), small('通过数　　通过率')), tracks),
+  );
+}
+function pivot() {
+  const sets = new Map();
+  for (const r of board.trials.filter(matches)) {
+    if (!sets.has(r.code)) sets.set(r.code, []);
+    sets.get(r.code).push(r);
+  }
+  const groups = [...sets.values()].sort((a, b) => b.length - a.length);
+  return div(
+    'pivot',
+    div('pivotrow', bold('分类 / 点击查看题目'), names.map(bold), bold('合计')),
+    groups.map((set) => {
+      const r = set[0],
+        k = cat(r);
+      function drill(agent) {
+        axis = 'tasks';
+        filter({ agent, code: r.code });
+      }
+      return div(
+        'pivotrow',
+        div('', dot(k), ' ', bold(label(r)), board.taxonomy[r.code] && small(' ' + r.code)),
+        names.map((name, a) => {
+          const num = set.filter((x) => x.a === a).length;
+          const b = color(
+            button('bucket', () => drill(a), small(name), num || '–'),
+            k,
+          );
+          b.disabled = !num;
+          b.style.setProperty('--strength', Math.min(45, 8 + (num / groups[0].length) * 55) + '%');
+          return b;
+        }),
+        button('sum', () => drill(null), bold(set.length)),
+      );
+    }),
+  );
+}
+function overview() {
+  const tabs = [
+    ['tasks', '逐题对照', 'scope'],
+    ['codes', '分类汇总', 'graph'],
+  ].map(([key, name, i]) =>
+    button(
+      axis === key ? 'active' : '',
+      () => {
+        axis = key;
+        render();
+      },
+      icon(i),
+      name,
+    ),
+  );
+  return [
+    distribution(),
+    div(
+      'results',
+      div('between wrap', div('switch', tabs), div('actions', axis === 'tasks' && sorting(), patternButton())),
+      div('panel gridbox', selection(), axis === 'tasks' ? matrix(visible()) : pivot()),
+    ),
+  ];
+}
+function contrast() {
+  const order = [target, baseline, ...[0, 1, 2, 3].filter((i) => i !== target && i !== baseline)];
+  const data = visible();
+  const losses = rows.filter((row) => outcome(row) === 'loss').map((row) => row.cells[target]);
+  const result = Object.keys(gaps)
+    .map((k) => [k, rows.filter((row) => outcome(row) === k).length])
+    .filter(([k, n]) => n || k !== 'missing');
+  const swap = () => {
+    [target, baseline] = [baseline, target];
+    filter({});
+  };
+  const flip = button('quiet', swap, icon('duel'));
+  flip.setAttribute('aria-label', '交换目标与对照');
+  const chooser = div(
+    'choose',
+    h(
+      'label',
+      '',
+      '目标',
+      agentSelect('目标 Agent', target, null, (a) => {
+        if (a === baseline) baseline = target;
+        target = a;
+        filter({});
+      }),
+    ),
+    flip,
+    h(
+      'label',
+      '',
+      '对照',
+      agentSelect('对照 Agent', baseline, target, (a) => {
+        baseline = a;
+        filter({});
+      }),
+    ),
+  );
+  const chart = div(
+    'gaps',
+    result.map(([k, n]) => {
+      const meter = h(
+        'span',
+        'meter',
+        Array.from({ length: 16 }, (_, i) =>
+          h('i', i < (n ? Math.max(1, Math.round((n * 16) / rows.length)) : 0) ? 'lit' : ''),
+        ),
+      );
+      return button(
+        'gap ' + k + (criteria.gap === k ? ' on' : ''),
+        () => filter(criteria.gap === k ? {} : { gap: k }),
+        h('span', 'gapname', gaps[k]),
+        bold(n),
+        meter,
+      );
+    }),
+  );
+  const groups = [...new Set(losses.map((r) => r.code))]
+    .map((c) => losses.filter((r) => r.code === c))
+    .sort((a, b) => b.length - a.length);
+  const causes = groups.map((set) => {
+    const bar = h('i', '');
+    bar.style.width = (set.length / losses.length) * 100 + '%';
+    const r = set[0];
+    return color(
+      button(
+        'cause',
+        () => filter({ agent: target, gap: 'loss', code: r.code }),
+        h('span', 'grow', h('span', 'between', label(r), bold(set.length)), h('span', 'scale', bar)),
+      ),
+      cat(r),
+    );
+  });
+  const modes = patterns
+    .map((p) => {
+      const n = losses.filter((r) => p.items.has(r)).length;
+      return (
+        n &&
+        button(
+          'lineitem',
+          () => filter({ agent: target, gap: 'loss', pattern: p.key }),
+          h('span', 'grow break', p.name),
+          bold(n),
+          icon('right'),
+        )
+      );
+    })
+    .filter(Boolean);
+  const side = h(
+    'aside',
+    '',
+    div('between toolbar', h('h2', '', '差异归因'), patternButton()),
+    div(
+      'panel gridbox',
+      div(
+        'pad stack',
+        h('h3', '', '仅对照通过 ', h('em', '', losses.length + ' 次')),
+        small(names[baseline] + ' 通过，' + names[target] + ' 未通过'),
+        causes,
+      ),
+      div('pad divider', h('h3', '', '命中的错误模式'), modes.length ? modes : small('暂无命中')),
+      div('pad divider stack', h('h3', '', '全部 Trace'), filters()),
+    ),
+  );
+  return [
+    div(
+      'panel duel',
+      div('between wrap duelhead', chooser, small('按题目和尝试序号配对 · 环境单列 · 缺测、无效及运行中不计胜负')),
+      chart,
+    ),
+    div(
+      'compare results',
+      div(
+        'grow',
+        div('between toolbar', h('h2', '', '同题结果 ', h('em', '', data.length)), sorting()),
+        div('panel gridbox', selection(), matrix(data, order)),
+      ),
+      side,
+    ),
+  ];
+}
+function pick(r) {
+  selected = r;
+  other = null;
+  render();
+  if (innerWidth <= 960) document.querySelector('.work')?.scrollIntoView();
+}
+function preview(r, limit = 3) {
+  const area = div('stack', small('读取步骤…'));
+  const params = new URLSearchParams({ job: r.job, trial: r.trial });
+  if (r.finding?.critical_step != null) params.set('step', r.finding.critical_step);
+  r.preview ??= api('/api/fa/steps?' + params);
+  r.preview
+    .then((detail) => {
+      const steps = detail.steps || [];
+      const critical = r.finding?.critical_step;
+      const idx = steps.findIndex((s) => s.id === critical);
+      const start = idx < 0 ? Math.max(0, steps.length - limit) : Math.max(0, Math.min(idx - 1, steps.length - limit));
+      area.replaceChildren(
+        ...steps.slice(start, start + limit).map((s) => {
+          const text = s.text;
+          const cap = limit === 3 ? 155 : 500;
+          return div(
+            'event' + (idx >= 0 && s.id === critical ? ' keyevent' : ''),
+            small('STEP ' + s.id + ' · ' + s.source),
+            h('p', 'excerpt', text.slice(0, cap) + (text.length > cap ? '…' : '') || '无文本内容'),
+          );
+        }),
+      );
+      if (!steps.length) area.append(small('未记录步骤 · ' + (r.cause || r.status)));
+    })
+    .catch(() => {
+      delete r.preview;
+      area.replaceChildren(small('暂时无法读取步骤，请打开完整 Trace 核对'));
+    });
+  return area;
+}
+function lane(r) {
+  if (!r) return div('lane', small('本次没有对照记录'));
+  return color(
+    h(
+      'article',
+      'lane',
+      actor(r.a),
+      tag(cat(r), label(r)),
+      preview(r),
+      link(traceUrl(r), '完整 Trace ', icon('arrow')),
+    ),
+    cat(r),
+  );
+}
+function inspector() {
+  const data = visible(),
+    pool = data.flatMap((row) => row.cells.filter(matches));
+  if (!data.includes(selected?.row)) {
+    selected = pool.find((r) => r.finding?.critical_step != null) || pool.find((r) => cat(r) !== 'pass') || pool[0];
+    other = null;
+  }
+  const toolbar = div('between wrap toolbar', filters(), div('actions', sorting(), patternButton()));
+  const table = div('panel', selection(), matrix(data));
+  requestAnimationFrame(() => {
+    const current = table.querySelector('.chosen');
+    if (current && table.scrollHeight > table.clientHeight) {
+      table.scrollTop =
+        current.getBoundingClientRect().top - table.getBoundingClientRect().top - table.clientHeight / 2;
+    }
+  });
+  if (!selected) return [toolbar, table];
+  const r = selected,
+    peers = r.row.cells.filter((x) => x && x !== r);
+  const peer =
+    peers.find((x) => x.a === other) || peers.find((x) => (cat(r) === 'pass') !== (cat(x) === 'pass')) || peers[0];
+  const next = pool[(pool.indexOf(r) + 1) % pool.length];
+  const match = patterns.find((p) => p.items.has(r));
+  const work = div(
+    'panel work',
+    button(
+      'link return',
+      () => document.querySelector('.chosen')?.scrollIntoView({ block: 'center' }),
+      icon('back'),
+      '返回矩阵',
+    ),
+    div(
+      'pad stack',
+      div(
+        'between wrap',
+        h('span', 'eyebrow', '尝试 #' + r.attempt),
+        next && next !== r && button('link', () => pick(next), '下一条', icon('arrow')),
+      ),
+      h('h2', '', r.task),
+      h('p', 'muted', names[r.a] + ' · ' + r.job),
+    ),
+    div(
+      'divider pad stack',
+      div(
+        'between wrap',
+        h('h3', '', '关键步骤 / 末尾步骤'),
+        peer &&
+          menu(
+            '对照 Trace',
+            peers.map((x) => [x.a, names[x.a]]),
+            peer.a,
+            (v) => {
+              other = v;
+              render();
+            },
+          ),
+      ),
+      div('lanes', lane(r), lane(peer)),
+    ),
+    div(
+      'pad divider stack',
+      div(
+        'between wrap',
+        div('flex', tag(cat(r)), bold(label(r))),
+        button('link', () => detail(r), '查看归因', icon('right')),
+      ),
+      h('p', 'muted', explanation(r)),
+      match && button('link', () => showPatterns(match), icon('waves'), match.name, ' · ' + match.items.size + ' 条'),
+    ),
+  );
+  return [toolbar, div('inspection', table, work)];
+}
+function explanation(r) {
+  if (r.source === 'manual') return '已人工复核，保留原始证据。';
+  if (r.source === 'rule') return '环境规则命中 · ' + r.cause;
+  if (r.source === 'missing') return '没有可核对的 Agent 步骤，请人工复核。' + (r.cause || '');
+  return (
+    r.finding?.abstention_reason ||
+    r.finding?.rationale ||
+    r.finding?.causal_chain?.[0] ||
+    r.cause ||
+    { pass: '验证通过，作为对照样本', wait: '等待 Claude Code 分析', running: '评测中' }[cat(r)] ||
+    '暂无归因'
+  );
+}
+function showPatterns(p) {
+  if (!p) {
+    popup('错误模式', div('pad stack', '当前评测结果暂无命中。可在「开始分析」中勾选探索错误模式。'), true);
+    return;
+  }
+  const list = div(
+    'patternlist',
+    patterns.map((x) =>
+      button(x === p ? 'active' : '', () => showPatterns(x), h('span', 'grow break', x.name), bold(x.items.size)),
+    ),
+  );
+  const hits = [...p.items].map((r) =>
+    button(
+      'lineitem',
+      () => detail(r),
+      h('span', 'mono grow break', title(r)),
+      bold(names[r.a]),
+      tag(cat(r), board.taxonomy[r.code] ? r.code : label(r)),
+      icon('right'),
+    ),
+  );
+  popup(
+    '错误模式 · 当前范围',
+    div(
+      'patternbox',
+      list,
+      div(
+        'stack pad',
+        h('h2', 'break', p.name),
+        h('p', 'muted', p.description || ''),
+        p.mechanism && div('note', p.mechanism),
+        link('/#/fa/' + encodeURIComponent(p.analysis), '查看检测器与裁判记录', icon('arrow')),
+        h('h3', '', '命中 ' + hits.length + ' 条'),
+        div('', hits),
+        button(
+          'btn primary',
+          () => {
+            modal.close();
+            axis = 'tasks';
+            filter({ pattern: p.key });
+          },
+          '在矩阵查看',
+          icon('arrow'),
+        ),
+      ),
+    ),
+  );
+}
+function editor(r) {
+  const code = board.taxonomy[r.code] ? r.code : 'review';
+  const items = [
+    ['review', '待复核 · 证据不足'],
+    ...Object.entries(board.taxonomy).map(([k, t]) => [k, categories[t.category] + ' / ' + t.name_zh + ' · ' + k]),
+  ];
+  const form = div(
+    'panel pad stack',
+    h('h3', '', 'AutoFA 归因'),
+    div('flex', tag(cat(r)), bold(label(r))),
+    h('p', 'muted', explanation(r)),
+  );
+  if (!board.can_edit || ['pass', 'running'].includes(cat(r))) return form;
+  const apply = button('btn primary', () => save(input.value), '应用分类');
+  apply.disabled = r.source === 'manual' || code !== 'review';
+  const input = menu('人工调整', items, code, (value) => {
+    apply.disabled = value === r.code;
+  });
+  const undo = button('link', () => save(null), '撤销人工分类');
+  const error = small('');
+  async function save(value) {
+    apply.disabled = undo.disabled = true;
+    try {
+      await api('/api/fa/review', { job: r.job, trial: r.trial, code: value });
+      modal.close();
+      if (view !== 3 && !matches({ ...r, code: value })) criteria = {};
+      await load();
+      notify('已保存复核结果');
+    } catch (e) {
+      error.textContent = e.message;
+      apply.disabled = undo.disabled = false;
+    }
+  }
+  form.append(
+    h('label', '', '人工调整 · ' + Object.keys(board.taxonomy).length + ' 个细类', input),
+    div('flex', apply, r.source === 'manual' && undo),
+    error,
+  );
+  return form;
+}
+function detail(r) {
+  const f = r.finding;
+  const evidence = color(
+    div(
+      'panel pad stack',
+      h('h2', '', title(r)),
+      small(names[r.a] + ' · ' + r.trial),
+      h('h3', '', f?.critical_step != null ? '关键步骤 ' + f.critical_step : '末尾步骤'),
+      preview(r, 4),
+      link(traceUrl(r), '打开完整 Trace', icon('arrow')),
+    ),
+    cat(r),
+  );
+  if (f) {
+    evidence.append(
+      h('h3', '', '原始归因 · ' + (f.code || '弃权')),
+      div(
+        'note',
+        f.rationale || f.abstention_reason || '',
+        (f.causal_chain || []).map((item) => h('p', '', item)),
+        (f.citations || []).map((c) => div('terminal', (c.artifact || c.step || '') + ' ' + c.quote)),
+        f.counterfactual && h('p', '', f.counterfactual),
+      ),
+      link('/#/fa/' + encodeURIComponent(r.analysis), '查看分析记录', icon('arrow')),
+    );
+  }
+  const peers = div(
+    'panel pad',
+    h('h3', '', '同题对照'),
+    r.row.cells
+      .filter(Boolean)
+      .map((x) => button('peer' + (x === r ? ' current' : ''), () => detail(x), names[x.a], tag(cat(x), label(x)))),
+  );
+  const modes = patterns
+    .filter((p) => p.items.has(r))
+    .map((p) => button('lineitem', () => showPatterns(p), icon('waves'), h('span', 'grow break', p.name)));
+  popup(
+    'Trace 详情',
+    div('detail', evidence, h('aside', 'stack', editor(r), peers, modes.length > 0 && div('panel pad', modes))),
+  );
+}
+function start() {
+  const n = count('wait');
+  const checkbox = h('input', '');
+  checkbox.type = 'checkbox';
+  checkbox.checked = canDiscover();
+  checkbox.disabled = !checkbox.checked || !n;
+  const error = small('');
+  const launch = button(
+    'btn primary',
+    async () => {
+      launch.disabled = true;
+      try {
+        board.refresh = await api('/api/fa/start', {
+          suite: board.suite,
+          model: board.model,
+          signature: board.signature,
+          profiles: profileIds(),
+          discover: checkbox.checked,
+        });
+        modal.close();
+        render();
+        monitor();
+      } catch (e) {
+        error.textContent = e.message;
+        launch.disabled = false;
+      }
+    },
+    '确认开始分析',
+  );
+  popup(
+    '开始分析',
+    div(
+      'pad stack',
+      h('h3', '', board.suite + ' · ' + board.model),
+      div(
+        'note',
+        (n ? '将调用 Claude Code 归因本组全部 ' + n + ' 条待分析记录。' : '本组已无待分析记录，可单独探索错误模式。') +
+          '将消耗工作台的订阅额度。筛选仅影响显示。',
+      ),
+      h('p', 'muted', '通过、明确环境故障、待复核及已有归因不重复调用模型归因。'),
+      h(
+        'label',
+        'discover',
+        checkbox,
+        '探索错误模式并扫描 ' + board.trials.filter((r) => r.scannable).length + ' 条 Trace',
+      ),
+      small('探索会额外调用 Claude Code。选取成功和失败样本较充足的一份作业探索一轮，再将检测器应用到其他作业。'),
+      error,
+      div(
+        'flex',
+        button('btn', () => modal.close(), '取消'),
+        launch,
+      ),
+    ),
+    true,
+  );
+}
+function header() {
+  const logo = link('/', h('span', 'symbol'), 'AutoFA', h('span', '', 'Bench'));
+  logo.className = 'brand';
+  logo.title = '返回 Bench';
+  const tabs = ['全局矩阵', '差异分析', '步骤对照'].map((t, i) =>
+    button(
+      view === i + 1 ? 'active' : '',
+      () => {
+        view = i + 1;
+        criteria = {};
+        axis = 'tasks';
+        render();
+      },
+      icon(['scope', 'duel', 'steps'][i]),
+      t,
+    ),
+  );
+  const theme = button(
+    'quiet',
+    () => {
+      const light = document.body.classList.toggle('light');
+      localStorage.setItem('fa-theme', light ? 'light' : 'dark');
+      render();
+    },
+    icon(document.body.classList.contains('light') ? 'moon' : 'theme'),
+  );
+  theme.setAttribute('aria-label', '切换深浅主题');
+  return h(
+    'header',
+    '',
+    h(
+      'nav',
+      'shell',
+      logo,
+      div('views', tabs),
+      div(
+        'utilities',
+        link('/#/fa', '分析记录'),
+        button('quiet', () => load(), icon('reset'), '刷新'),
+        theme,
+      ),
+    ),
+  );
+}
+function heading() {
+  const ready = board.sources.filter((x) => x.complete).length;
+  const choices = board.options.map((s, i) => [i, s.label + ' · ' + s.model]);
+  const index = board.options.findIndex((s) => s.suite === board.suite && s.model === board.model);
+  const select = menu('评测集和模型', choices, index, (i) => {
+    const { suite, model } = board.options[i];
+    history.replaceState(null, '', '/autofa?' + new URLSearchParams({ suite, model }));
+    criteria = {};
+    selected = other = null;
+    load();
+  });
+  const sources = div(
+    'context',
+    select,
+    h('span', '', new Set(rows.map((r) => r.task)).size + ' 题 · ' + board.trials.length + ' 条 Trace'),
+  );
+  const busy = board.refresh.running;
+  const go = button('btn primary', start, icon('play'), busy ? '分析中…' : '开始分析');
+  go.disabled = busy || Boolean(board.blocked) || (!count('wait') && !canDiscover());
+  go.title = board.blocked || (!count('wait') && !canDiscover() ? '没有待分析记录' : '处理整个评测组');
+  const rules = board.trials.filter((r) => r.source === 'rule').length;
+  return div(
+    'heading between',
+    div(
+      '',
+      div(
+        'flex wrap',
+        h('h1', '', ['', '评测总览', '同题差异', 'Trace 对照'][view]),
+        h('span', 'live', ready + ' / 4 已完成'),
+      ),
+      sources,
+    ),
+    div('run', small('规则已识别 ' + rules + ' 条环境故障'), go),
+  );
+}
+function render() {
+  document.body.classList.remove('m1', 'm2', 'm3');
+  document.body.classList.add('m' + view);
+  if (!board?.options?.length) {
+    app.replaceChildren(
+      header(),
+      h('main', 'shell empty', '暂无已同步的 Profile 评测。请先在 Bench 运行评测。', link('/#/fa', '查看已有分析记录')),
+    );
+    return;
+  }
+  const info = board.refresh;
+  const banner = info.running
+    ? info.stage + ' · ' + info.suite + ' · ' + info.model
+    : info.suite === board.suite && info.model === board.model && info.error
+      ? info.error + ' · ' + info.id
+      : board.blocked;
+  const profiles = h(
+    'details',
+    'sources',
+    h('summary', '', '选择 Profile · 默认取覆盖题目最多的配置，按题目取权威或最新结果'),
+    board.sources.map((s) => {
+      const name = names[agents.indexOf(s.agent)];
+      const choices = s.options.map((p) => [p.id, p.name + ' · ' + p.tasks + ' 题']);
+      return div(
+        'flex wrap',
+        link('/#/profile/' + encodeURIComponent(s.profile), name, icon('arrow')),
+        menu(name + ' Profile', choices, s.profile, (id) => {
+          const params = new URLSearchParams({
+            suite: board.suite,
+            model: board.model,
+            ...profileIds(),
+            [s.agent]: id,
+          });
+          history.replaceState(null, '', '/autofa?' + params);
+          criteria = {};
+          selected = other = null;
+          load();
+        }),
+      );
+    }),
+  );
+  app.replaceChildren(
+    header(),
+    h(
+      'main',
+      'shell',
+      heading(),
+      banner && div('pending', banner),
+      profiles,
+      rows.length ? [null, overview, contrast, inspector][view]() : div('empty', '当前组暂无可用 Trace'),
+    ),
+  );
+}
+function monitor() {
+  clearTimeout(poll);
+  if (!board.refresh?.running) return;
+  poll = setTimeout(async () => {
+    try {
+      const state = await api('/api/fa/status');
+      if (!state.running) {
+        await load();
+        notify(state.error || '分析完成');
+        return;
+      }
+      board.refresh = state;
+      const note = document.querySelector('.pending');
+      if (note) note.textContent = state.stage + ' · ' + state.suite + ' · ' + state.model;
+    } catch (e) {
+      notify(e.message);
+    }
+    monitor();
+  }, 5000);
+}
+async function load() {
+  const seq = ++loading;
+  clearTimeout(poll);
+  app.replaceChildren(h('main', 'shell empty', '正在读取评测结果…'));
+  try {
+    const result = await api('/api/fa/matrix' + location.search);
+    if (seq !== loading) return;
+    board = result;
+    if (board.options.length) prepare();
+    render();
+    monitor();
+  } catch (e) {
+    if (seq !== loading) return;
+    app.replaceChildren(
+      h('main', 'shell empty stack', e.message, link('/autofa', '重新载入'), link('/', '返回 Bench')),
+    );
+  }
+}
+document.body.classList.toggle('light', localStorage.getItem('fa-theme') === 'light');
+load();
