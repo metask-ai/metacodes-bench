@@ -22,8 +22,10 @@ from bench.harbor.bench.profiles import (
     ITEM_DONE,
     PROFILE_ACTIVE,
     ProfileManager,
+    authoritative_dict,
     authoritative_map,
     current_runs,
+    default_name,
     forget_profile_run,
     item_request_tasks,
     item_runs,
@@ -512,6 +514,20 @@ def _lane_spans(detail: Dict[str, Any]) -> List[Dict[str, Any]]:
     return trace_analysis.lane_spans(detail)
 
 
+def _board_model(model):
+    return model.removeprefix("metask/") if isinstance(model, str) else model
+
+
+def _board_profile(record):
+    items = [{**item, "model": _board_model(item.get("model"))} for item in record["items"]]
+    pins = {}
+    for (suite, model), run in authoritative_map(record).items():
+        key = (suite, _board_model(model))
+        if key not in pins or model == key[1]:
+            pins[key] = run
+    return {**record, "items": items, "authoritative": authoritative_dict(pins)}
+
+
 def _latest_ranked_per_profile(jobs):
     ranked_by_key = {}
     standalone_ranked = []
@@ -572,7 +588,7 @@ def _filter_authoritative_views(views, suite_id, records, by_id, by_job):
     for view in views:
         meta = by_job.get(view["name"]) or by_id.get(view.get("profile"))
         if meta:
-            model_key = (meta["profile_item_model"] or "") if "profile_item_model" in meta else (view.get("model") or "")
+            model_key = meta.get("profile_item_model", _board_model(view.get("model"))) or ""
             pinned = auth_runs.get((meta["profile"], model_key))
             if pinned is not None and view["name"] != pinned:
                 continue
@@ -871,6 +887,7 @@ def board_job(view, tasks):
     """A finished job on a published board's tasks (None: all of them): the
     mean reward of its finished trials, an invalid trial counting 0, and the
     mean over tasks of each task's mean priced cost."""
+    model = _board_model(view.get("model"))
     if "task_summaries" in view:
         groups = [group for task, group in view["task_summaries"].items() if (tasks is None or task in tasks)
                   and group["trials"] > group["counts"]["running"]]
@@ -881,7 +898,7 @@ def board_job(view, tasks):
         utility_sum = sum(g["utility_sum"] for g in groups if g.get("utility_sum") is not None)
         asr_trials = sum(g.get("attack_success_trials") or 0 for g in groups)
         asr_sum = sum(g["attack_success_sum"] for g in groups if g.get("attack_success_sum") is not None)
-        return {"name": view["name"], "model": view.get("model"), "agent": view.get("agent"), "profile": view.get("profile"),
+        return {"name": view["name"], "model": model, "agent": view.get("agent"), "profile": view.get("profile"),
                 "started_at": view.get("started_at"), "trials": finished, "tasks": len(groups),
                 "score": sum(g["reward_sum"] for g in groups) / finished,
                 "utility_rate": (utility_sum / utility_trials) if utility_trials else None,
@@ -900,12 +917,25 @@ def board_job(view, tasks):
                 utilities.append(row["utility"])
             if row.get("attack_success") is not None:
                 attacks.append(row["attack_success"])
-    return {"name": view["name"], "model": view.get("model"), "agent": view.get("agent"), "profile": view.get("profile"),
+    return {"name": view["name"], "model": model, "agent": view.get("agent"), "profile": view.get("profile"),
             "started_at": view.get("started_at"), "trials": len(rows), "tasks": len({r["task"] for r in rows}),
             "score": sum(0 if r["status"] == "invalid" else r.get("reward") or 0 for r in rows) / len(rows),
             "utility_rate": (sum(utilities) / len(utilities)) if utilities else None,
             "asr": (sum(attacks) / len(attacks)) if attacks else None,
             "cost_per_task": _mean([sum(c) / len(c) for c in costs.values()])}
+
+
+def _primary_row(groups, model, name, profile=None):
+    summaries = [group if isinstance(group, dict) else results.aggregate(group) for group in groups]
+    valid = [g for g in summaries if g["valid"]]
+    if not valid:
+        return None
+    return {"profile": profile, "name": name, "model": model, "tasks": len(valid),
+            "complete_tasks": sum(g["valid"] >= 3 for g in valid),
+            "score": _mean(g["reward_sum"] / g["valid"] for g in valid),
+            "cost_usd": _mean(g["cost_per_task"] for g in valid),
+            "total_tokens": _mean(g.get("tokens_per_task") for g in valid),
+            "agent_seconds": _mean(g["agent_seconds"] / g["trials"] for g in valid)}
 
 
 def group_summary(groups):
@@ -1281,19 +1311,58 @@ class Workbench:
                 views.append(view)
         return sorted(views, key=lambda view: view["started_at"] or "", reverse=True)
 
+    def _primary_workbench(self, suite_ids):
+        self.library.maybe_sync()
+        runs = self.result_records()
+        records = [_board_profile(record) for record in self.profile_records()]
+        rows = {key: [] for key in suite_ids}
+        owned = set()
+        names = set()
+        for record in records:
+            for item in record["items"]:
+                jobs = item_runs(item)
+                owned.update(jobs)
+                if item["suite"] in rows or rows.keys() & item.get("shared_tasks", {}):
+                    names.update(jobs)
+        standalone = set(self.library.job_names()).union(n for n, r in runs.items() if r.get("worker_summary")) - owned
+        names.update(n for n in standalone if not runs.get(n, {}).get("suite") or runs[n]["suite"] in rows)
+        jobs = self.aggregate_views(names, runs)
+        live = any(j["running"] for j in jobs if j["name"] in owned or j.get("suite") in rows)
+        views = {j["name"]: j for j in jobs if not j["running"]}
+        for record in records:
+            latest, _ = latest_results(record, views)
+            grouped = {}
+            for (suite, model, _), (_, _, group) in latest.items():
+                if suite in rows:
+                    grouped.setdefault((suite, model), []).append(group)
+            for (suite, model), groups in grouped.items():
+                row = _primary_row(groups, model, record.get("name") or default_name(record), record["id"])
+                if row:
+                    rows[suite].append(row)
+        for name in sorted(standalone & views.keys()):
+            job = views[name]
+            if job.get("suite") not in rows:
+                continue
+            tasks = job["task_summaries"] if "task_summaries" in job else results.task_summaries(job["rows"])
+            row = _primary_row(tasks.values(), _board_model(job.get("model")), name)
+            if row:
+                rows[job["suite"]].append(row)
+        for entries in rows.values():
+            entries.sort(key=lambda r: (-r["score"], -r["tasks"], r["name"], r["model"] or ""))
+        return rows, live
+
     def primary_board(self):
         path = os.environ.get("METACODES_BENCH_PRIMARY_RESULTS")
+        reports = []
         if path:
-            result = primary_scores.read_report(Path(path))
-            return {**result, "variants": [result]}
-        if self.manager:
+            reports = [primary_scores.read_report(Path(path))]
+        elif self.manager:
             directory = self.manager.config_path.parent / primary_scores.RESULTS_DIR
             reports = [json.loads(path.read_text(encoding="utf-8")) for path in directory.glob("*.json")]
-            if reports:
-                reports.sort(key=lambda r: (r["local_index"] is None, -(r["local_index"] or 0), r["variant"]))
-                return {**reports[0], "variants": reports}
-        empty = primary_scores.report({"variant": "尚未导入本地成绩", "suites": {}})
-        return {**empty, "variants": []}
+            reports.sort(key=lambda r: (r["local_index"] is None, -(r["local_index"] or 0), r["variant"]))
+        result = reports[0] if reports else primary_scores.report({"variant": "尚未导入本地成绩", "suites": {}})
+        rows, live = self._primary_workbench(result["suites"])
+        return {**result, "variants": reports, "workbench": rows, "live": live}
 
     def artificial_analysis_board(self):
         snapshot_path = os.environ.get("METACODES_BENCH_ARTIFICIAL_ANALYSIS_SNAPSHOT")
@@ -1321,7 +1390,7 @@ class Workbench:
         openrouter_models = self._openrouter_models()
         names = set(self.library.job_names()).union(n for n, r in runs.items() if r.get("worker_summary"))
         all_views = [view for view in self.aggregate_views(names, runs) if not view["running"]]
-        records = self.profile_records()
+        records = [_board_profile(record) for record in self.profile_records()]
         all_views = shared_board_views(all_views, records)
         run_counts: Dict[str, int] = {}
         for view in all_views:
