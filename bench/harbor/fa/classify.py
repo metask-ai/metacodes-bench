@@ -1,0 +1,182 @@
+"""`metacodes-bench fa classify`: one read-only Claude review per failed trial,
+picking the earliest unrecovered root cause from AutoFA's 53-code taxonomy."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional
+
+import yaml
+
+from bench.harbor.bench.runner import atomic_json
+from bench.harbor.fa import runner
+
+JUDGE = "claude-agentic-v1"
+NO_FAILURE = "no_supported_failure"
+
+
+def autofa_config(job_dir: Path, work: Path, n_trials: int, workers: int) -> Dict[str, Any]:
+    return {
+        "version": 2,
+        "workflow": "classification",
+        "source": {"local_folder": str(job_dir)},
+        "selection": {"per_run": max(1, n_trials), "sample": "first", "seed": 0, "cache": str(work / "evidence")},
+        "taxonomy": {"runs": [{
+            "first_pass": "agentic",
+            "second_pass": "off",
+            "judges": [{"name": JUDGE, "harness": "claude", "workers": workers,
+                        "output": str(work / "classifications.jsonl")}],
+            "report": {"output": str(work / "report.html")},
+        }]},
+    }
+
+
+def event_steps(cache: Path) -> Dict[str, Dict[int, int]]:
+    steps: Dict[str, Dict[int, int]] = {}
+    for path in sorted(cache.glob("*/*.json")):
+        row = json.loads(path.read_text(encoding="utf-8"))
+        trace = ((row.get("artifact_source") or {}).get("trace") or {}).get("steps") or []
+        mapping = {}
+        for step in trace:
+            meta = step.get("metadata") or {}
+            atif_step = str(meta.get("source_event_id") or "").split(".")[0]
+            if isinstance(meta.get("event_idx"), int) and atif_step.isdigit():
+                mapping[meta["event_idx"]] = int(atif_step)
+        steps[str(row.get("task_id"))] = mapping
+    return steps
+
+
+def event_index(ref: Any) -> Optional[int]:
+    if isinstance(ref, dict):
+        ref = ref.get("event_idx")
+    return ref if isinstance(ref, int) else None
+
+
+def task_of(trial_dir: Path, trial: str) -> str:
+    result = trial_dir / "result.json"
+    name = json.loads(result.read_text(encoding="utf-8")).get("task_name") if result.is_file() else None
+    name = name or trial.rsplit("__", 1)[0]
+    return name.split("/", 1)[1] if "/" in name else name
+
+
+def classification(record: Dict[str, Any], task: str, steps: Dict[int, int]) -> Dict[str, Any]:
+    def step(ref: Any) -> Optional[int]:
+        index = event_index(ref)
+        return None if index is None else steps.get(index)
+
+    diagnosis = record.get("diagnosis") or {}
+    first = record.get("first_pass") or {}
+    chain = diagnosis.get("causal_chain") or []
+    artifacts = {ref["artifact_idx"]: ref.get("name") for ref in (item.get("artifact_ref") for item in chain)
+                 if isinstance(ref, dict) and ref.get("artifact_idx") is not None}
+    code = record.get("selected_code")
+    abstained = code in (None, NO_FAILURE)
+    counterfactual = (diagnosis.get("counterfactual_edit") or {}).get("minimal_edit")
+    citations = []
+    for cited in (first.get("receipts") or {}).get("citations") or []:
+        artifact = cited.get("artifact_idx")
+        citations.append({
+            "step": step(cited.get("source_event") or cited.get("event_idx")),
+            "artifact": None if artifact is None else artifacts.get(artifact) or cited.get("locator") or f"#{artifact}",
+            "quote": cited.get("quote") or "",
+        })
+    return {
+        "trial": record["source"]["task_id"],
+        "task": task,
+        "code": None if abstained else code,
+        "abstained": abstained,
+        "abstention_reason": (record.get("abstention_reason") or first.get("abstention_reason")) if abstained else None,
+        "causal_chain": [item.get("claim") or "" for item in chain],
+        "critical_step": step((diagnosis.get("critical_event") or {}).get("event_ref")),
+        "counterfactual": counterfactual or None,
+        "rationale": first.get("rationale") or "",
+        "citations": citations,
+    }
+
+
+def convert(records: Iterable[Dict[str, Any]], tasks: Dict[str, str],
+            steps: Dict[str, Dict[int, int]]) -> List[Dict[str, Any]]:
+    latest: Dict[str, Dict[str, Any]] = {}
+    for record in records:
+        trial = str((record.get("source") or {}).get("task_id"))
+        if record.get("status") == "ok" and trial in tasks:
+            latest[trial] = classification(record, tasks[trial], steps.get(trial, {}))
+    return [latest[trial] for trial in tasks if trial in latest]
+
+
+def write_classifications(directory: Path, job_dir: Path, trials: List[str]) -> int:
+    from autofa.taxonomy.record import read_classifications
+    work = directory / "autofa"
+    records = read_classifications(work / "classifications.jsonl", tolerate_truncated_final=True)
+    tasks = {trial: task_of(job_dir / trial, trial) for trial in trials}
+    rows = convert(records, tasks, event_steps(work / "evidence"))
+    output = directory / "classifications.jsonl"
+    temporary = output.with_suffix(".jsonl.tmp")
+    temporary.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+    temporary.replace(output)
+    return len(rows)
+
+
+def run_autofa(config: Path) -> int:
+    from autofa.config import load_config
+    from autofa.run_spec import load_autofa_config
+    from autofa.taxonomy.cli import run_taxonomy_workflow
+    return run_taxonomy_workflow(load_autofa_config(config, load_config()))
+
+
+def prepare(args, root: Path, store, jobs_dir: Path) -> Path:
+    if args.resume:
+        directory = root / "fa" / args.resume
+        analysis = json.loads((directory / "analysis.json").read_text(encoding="utf-8"))
+        if analysis.get("mode") != "classify" or analysis.get("job") != args.job:
+            raise ValueError(f"{args.resume} 不是作业 {args.job} 的归因结果")
+        return directory
+    directory = runner.results_dir(root, "classify", args.job, group=args.group, tasks=args.task)
+    try:
+        exported = runner.export_trials(args.job, args.group, args.task, args.limit, store=store,
+                                        jobs_dir=jobs_dir, out=directory / "input", failed_only=True)
+    except (OSError, ValueError) as exc:
+        finish(directory, error=str(exc))
+        raise
+    update(directory, tasks=exported["tasks"], trials=exported["trials"])
+    return directory
+
+
+def update(directory: Path, **fields: Any) -> Dict[str, Any]:
+    path = directory / "analysis.json"
+    analysis = {**json.loads(path.read_text(encoding="utf-8")), **fields}
+    atomic_json(path, analysis)
+    return analysis
+
+
+def finish(directory: Path, error: Optional[str] = None) -> None:
+    update(directory, status="failed" if error else "done", error=error,
+           finished_at=runner.utc_now().isoformat())
+
+
+def run(args, root: Path, store, jobs_dir: Path) -> int:
+    directory = prepare(args, root, store, jobs_dir)
+    analysis = update(directory, status="running", error=None, finished_at=None,
+                      autofa_run_dir=str(directory / "autofa"))
+    job_dir = directory / "input" / args.job
+    work = directory / "autofa"
+    work.mkdir(parents=True, exist_ok=True)
+    config = work / "classify.yaml"
+    config.write_text(yaml.safe_dump(autofa_config(job_dir, work, len(analysis["trials"]), args.workers),
+                                     allow_unicode=True, sort_keys=False), encoding="utf-8")
+    print(f"归因 {len(analysis['trials'])} 个失败 trial；结果目录：{directory}", flush=True)
+    status = subprocess.run([sys.executable, "-m", "bench.harbor.fa.classify", str(config)],
+                            env=runner.claude_env()).returncode
+    done = write_classifications(directory, job_dir, analysis["trials"])
+    error = None if status == 0 else f"AutoFA 分类退出码 {status}；已完成 {done} 条，可用 --resume {directory.name} 续跑"
+    finish(directory, error)
+    print(f"已写入 {done}/{len(analysis['trials'])} 条归因：{directory / 'classifications.jsonl'}")
+    if error:
+        print(f"错误：{error}", file=sys.stderr)
+    return 0 if status == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(run_autofa(Path(sys.argv[1])))

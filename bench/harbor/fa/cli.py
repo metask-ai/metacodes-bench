@@ -19,6 +19,9 @@ def build_parser() -> argparse.ArgumentParser:
         command = commands.add_parser(mode)
         add_selection(command)
         command.add_argument("--workers", type=int, default=1)
+    classify = commands.choices["classify"]
+    classify.set_defaults(limit=20)
+    classify.add_argument("--resume", metavar="ANALYSIS_ID", help="续跑这次归因，已出结果的 trial 不再重跑")
     preflight = commands.add_parser("preflight", help="用 AutoFA 的作弊规则初筛（不调用模型），检验轨迹能否被完整解析")
     source = preflight.add_mutually_exclusive_group(required=True)
     source.add_argument("--job", help="从评测数据库导出这个作业再初筛")
@@ -88,7 +91,10 @@ def main(argv: Sequence[str]) -> int:
     try:
         if args.command == "preflight":
             return preflight(args)
-        print(f"metacodes-bench fa {args.command} 尚未实现：探索（discover、detect）和归因（classify）路线将在后续版本提供", file=sys.stderr)
+        if args.command == "classify":
+            from bench.harbor.fa import classify
+            return classify.run(args, *workbench(args.state_dir))
+        print(f"metacodes-bench fa {args.command} 尚未实现：探索（discover、detect）路线将在后续版本提供", file=sys.stderr)
         return 2
     except (OSError, ValueError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
