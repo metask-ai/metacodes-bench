@@ -61,8 +61,8 @@ const state = { auto: true, countdown: POLL_S, timer: null, busy: false, overvie
   jobFilter: 'all', jobSymptom: 'all', jobSearch: '', suite: null, comparisons: new Map(), sort: { key: 'task', dir: 1 }, selected: new Set(),
   suitePick: null, profileSuite: 'all', profileModel: 'all', taskFilter: 'all', taskSearch: '', taskSort: 'default',
   profileId: null, profileExpanded: false, profileToolsExpanded: false, selectedTaskKey: null, drawerClosed: false, pendingScroll: null,
-  overviewDetails: false, loadingDiagnostics: false, overviewRequest: null,
-  overviewFilter: 'all', overviewDiag: 'all', overviewSearch: '', overviewSort: 'recent', expandedGates: new Set(),
+  overviewRequest: null,
+  overviewFilter: 'all', overviewDiag: 'all', overviewSearch: '', overviewSort: 'recent',
   priceSchedule: 'openrouter', boardPriceSchedule: 'auto',
   boardModel: {}, boardExpanded: {}, boardSelected: {}, boardPareto: {},
   selfBoardSelection: new Map(), primaryVariant: null,
@@ -416,20 +416,6 @@ function invalidRate(s) {
   const trials = s?.trials || 0;
   return trials > 0 ? (s.counts?.invalid || 0) / trials : 0;
 }
-function outcomeLegendStrip(rightNote) {
-  const labels = {
-    pass: '通过',
-    partial: '部分通过',
-    fail: '失败',
-    timeout: '超时',
-    invalid: '无效（不计入通过率分母）',
-    running: '运行中',
-  };
-  return h('div', { class: 'outcome-legend-strip' },
-    h('div', { class: 'outcome-legend-items' },
-      ORDER.map((k) => h('span', { class: 'outcome-legend-item' }, h('i', { class: 'swatch s-' + k }), labels[k]))),
-    rightNote ? h('span', { class: 'faint', text: rightNote }) : null);
-}
 function profileSliceSummary(p, model) {
   if (!model || model === 'all' || model === '__none__') return p.summary || {};
   if (Array.isArray(p.by_model)) {
@@ -465,13 +451,6 @@ function overviewDiagMatch(p, model, diag) {
   if (diag === 'high-waste') return (s.non_pass_cost_share ?? 0) > 0.5;
   if (diag === 'slow-ttft') return (s.ttft_p95_ms ?? 0) > 8000;
   return true;
-}
-function topInvalidCause(s) {
-  const details = s?.invalid_cause_details;
-  const source = details && Object.keys(details).length ? details : (s?.invalid_causes || {});
-  const entries = Object.entries(source).sort((a, b) => b[1] - a[1]);
-  if (!entries[0]) return null;
-  return [causeLabel(entries[0][0]), entries[0][1], entries[0][0]];
 }
 function failureBreakdownPanel(score, scopeLabel, onSelectFilter) {
   if (!score) return null;
@@ -513,277 +492,6 @@ function failureBreakdownPanel(score, scopeLabel, onSelectFilter) {
   return panel('失败与无效原因细分', subParts.filter(Boolean).join(' · '),
     h('div', { class: 'panel-body' },
       h('div', { class: 'metric-extras', style: 'margin-top:0' }, ...chips)));
-}
-function dominantWasteStatus(s) {
-  const failCost = s?.cost_by_status?.fail ?? 0;
-  const toutCost = s?.cost_by_status?.timeout ?? 0;
-  if (toutCost > failCost) return 'timeout';
-  if (failCost > toutCost) return 'fail';
-  const failCnt = s?.counts?.fail || 0;
-  const toutCnt = s?.counts?.timeout || 0;
-  return toutCnt > failCnt ? 'timeout' : 'fail';
-}
-function interpretSampleReliability(s) {
-  if (!s || s.trials == null) {
-    return { value: '—', tone: null, guide: '暂无结果 · 等待或创建作业', action: null };
-  }
-  const trials = s.trials || 0;
-  const invCount = s.counts?.invalid || 0;
-  const invRatio = invalidRate(s);
-  const valid = s.valid ?? s.first_valid ?? 0;
-  const provInv = s.provider_invalid_trials || 0;
-  const cause = topInvalidCause(s);
-  if (invCount > 0 && (invRatio >= 0.15 || invCount >= 5)) {
-    const tone = invRatio >= 0.25 ? 'neg' : 'warn';
-    const reason = provInv > 0 && provInv >= invCount / 2
-      ? `服务商污染 (${int(provInv)}次)`
-      : cause ? `主因 ${cause[0]}` : '样本失真';
-    return {
-      value: `${pct(invRatio)} 无效 (${int(invCount)}/${int(trials)})`,
-      tone,
-      guide: `${reason} → 筛无效题重跑后再对比`,
-      action: { filter: 'invalid' },
-    };
-  }
-  if (invCount > 0) {
-    return {
-      value: `${pct(invRatio)} 无效 (${int(invCount)}/${int(trials)})`,
-      tone: invRatio >= 0.05 ? 'warn' : null,
-      guide: provInv > 0 ? '偶发服务商无效 → 点此单跑无效题' : '少量环境异常 → 点此复核后重跑',
-      action: { filter: 'invalid' },
-    };
-  }
-  if (valid === 0) {
-    return { value: `0/${int(trials)} 有效`, tone: null, guide: '尚无已判分样本 → 等待运行完成', action: null };
-  }
-  if (valid < 10) {
-    return { value: `100% 有效 (${int(valid)}题)`, tone: 'pos', guide: '无污染但样本偏小 → 仅作初筛参考', action: null };
-  }
-  return { value: `100% 有效 (${int(valid)}题)`, tone: 'pos', guide: '无环境污染 → 分数可直接横向对比', action: null };
-}
-function interpretCostEfficiency(s, fallbackSub) {
-  if (!s || s.trials == null) {
-    return { value: '—', tone: null, guide: fallbackSub || '暂无结果 · 等待完成', action: null };
-  }
-  const hasCost = s.cost_per_pass != null || s.cost_per_task != null;
-  if (!hasCost) {
-    return { value: '—', tone: null, guide: '未录成本 → 切换右上角价格口径', action: null };
-  }
-  const main = usd(s.cost_per_pass ?? s.cost_per_task);
-  const waste = s.non_pass_cost_share;
-  const drain = dominantWasteStatus(s);
-  const drainLabel = drain === 'timeout' ? '超时' : '失败';
-  if (waste != null && waste >= 0.6) {
-    return {
-      value: `${main} · 浪费 ${pct(waste)}`,
-      tone: 'neg',
-      guide: `${drainLabel}烧钱大头 → 按耗材查${drainLabel}题止血`,
-      action: { filter: drain, sort: 'tokens-desc' },
-    };
-  }
-  if (waste != null && waste >= 0.4) {
-    return {
-      value: `${main} · 浪费 ${pct(waste)}`,
-      tone: 'warn',
-      guide: `${drainLabel}拖高成本 → 查高耗${drainLabel}题`,
-      action: { filter: drain, sort: 'tokens-desc' },
-    };
-  }
-  if (waste != null) {
-    return {
-      value: `${main} · 浪费 ${pct(waste)}`,
-      tone: 'pos',
-      guide: '投入可控 → 按总耗抽查最贵单题',
-      action: { sort: 'tokens-desc' },
-    };
-  }
-  return {
-    value: main,
-    tone: null,
-    guide: s.cost_per_task != null ? `每题 ${usd(s.cost_per_task)} → 按总耗查高耗题` : '按总耗排序排查高耗题',
-    action: { sort: 'tokens-desc' },
-  };
-}
-function interpretExecutionEfficiency(s, skipTool = false) {
-  if (!s || s.trials == null) {
-    return { value: '—', tone: null, guide: '暂无轨迹数据', action: null };
-  }
-  const p50 = s.turns_per_pass_p50;
-  const p95 = s.turns_per_pass_p95;
-  const cache = s.cache_hit_rate;
-  const initTok = s.initial_input_tokens_mean;
-  const redundant = s.redundant_tool_call_rate;
-  const topTool = !skipTool ? (s.tool_error_top || [])[0] : null;
-  if (topTool && topTool.usage_errors > 0) {
-    return {
-      value: `${topTool.name} 误用 ${int(topTool.usage_errors)}次`,
-      tone: 'neg',
-      guide: '参数/Schema 误用 → 进去修工具定义',
-      action: { filter: (s.counts?.fail || 0) > 0 ? 'fail' : 'all' },
-    };
-  }
-  if (p50 > 0 && p95 != null && p95 >= Math.max(20, p50 * 2.5)) {
-    return {
-      value: `P50 ${fixed(p50)} / P95 ${fixed(p95)} 轮`,
-      tone: 'warn',
-      guide: `长尾 ${(p95 / p50).toFixed(1)}× 试错 → 按用时查循环题`,
-      action: { sort: 'time-desc' },
-    };
-  }
-  if (cache != null && cache < 0.6) {
-    return {
-      value: `缓存 ${pct(cache)} · 初始 ${compact(initTok)}`,
-      tone: 'warn',
-      guide: '前缀未稳推高成本 → 查初始上下文',
-      action: { focus: 'cache' },
-    };
-  }
-  if (initTok != null && initTok >= 30000) {
-    return {
-      value: `初始 ${compact(initTok)} · 缓存 ${pct(cache)}`,
-      tone: 'warn',
-      guide: '首轮上下文偏重 → 精简提示/工具定义',
-      action: { focus: 'cache' },
-    };
-  }
-  if (redundant != null && redundant >= 0.15) {
-    return {
-      value: `冗余调用 ${pct(redundant)}`,
-      tone: 'warn',
-      guide: '同参重复调工具 → 查轨迹卡点与报错',
-      action: { sort: 'tokens-desc' },
-    };
-  }
-  if (p50 != null) {
-    return {
-      value: `P50 ${fixed(p50)} / P95 ${fixed(p95)} 轮`,
-      tone: 'pos',
-      guide: cache != null ? `节奏稳 · 缓存 ${pct(cache)}，按用时看慢题` : '收敛平稳 → 按用时抽查最慢题',
-      action: { sort: 'time-desc' },
-    };
-  }
-  return {
-    value: initTok != null ? `初始 ${compact(initTok)}` : (cache != null ? `缓存 ${pct(cache)}` : '—'),
-    tone: null,
-    guide: (s.counts?.fail || 0) > 0 ? '暂无通过轨迹 → 先看失败题定位卡点' : '查看初始上下文与缓存构成',
-    action: (s.counts?.fail || 0) > 0 ? { filter: 'fail' } : { focus: 'cache' },
-  };
-}
-function interpretProviderHealth(s) {
-  if (!s || s.trials == null) {
-    return { value: '—', tone: null, guide: '暂无请求数据', action: null };
-  }
-  const hasAny = s.tps != null || s.ttft_p95_ms != null || s.request_service_error_rate != null || (s.provider_invalid_trials || 0) > 0;
-  if (!hasAny) {
-    return { value: '未采集', tone: null, guide: '缺服务商埋点 → 无法排除通道抖动', action: null };
-  }
-  const errRate = s.request_service_error_rate;
-  const provInv = s.provider_invalid_trials || 0;
-  const p95 = s.ttft_p95_ms;
-  if ((errRate != null && errRate >= 0.05) || (provInv > 0 && invalidRate(s) >= 0.15)) {
-    return {
-      value: errRate != null ? `报错 ${pct(errRate, 1)} · ${tps(s.tps)}` : `服务无效 ${int(provInv)}次 · ${tps(s.tps)}`,
-      tone: 'neg',
-      guide: '服务商波动污染 → 勿怪 Agent，换源重跑',
-      action: (s.counts?.invalid || 0) > 0 ? { filter: 'invalid' } : { expanded: true },
-    };
-  }
-  if (p95 != null && p95 >= 8000) {
-    return {
-      value: `${tps(s.tps)} · P95 ${ttft(p95)}`,
-      tone: p95 >= 15000 ? 'neg' : 'warn',
-      guide: '首字排队偏慢 → 降并发避免假超时',
-      action: { expanded: true },
-    };
-  }
-  if (s.tps != null && s.tps < 20) {
-    return {
-      value: `${tps(s.tps)} · P95 ${ttft(p95)}`,
-      tone: 'warn',
-      guide: '生成偏慢易超时 → 调大限时或换源',
-      action: { expanded: true },
-    };
-  }
-  return {
-    value: s.tps != null ? `${tps(s.tps)}${p95 != null ? ' · P95 ' + ttft(p95) : ''}` : `P95 ${ttft(p95)}`,
-    tone: 'pos',
-    guide: '通道稳定 → 失败可直接归因 Agent 能力',
-    action: null,
-  };
-}
-function interpretSuiteTakeaway(ss) {
-  if (!ss || ss.trials == null) return { text: '未测该评测集', tone: null };
-  const inv = ss.counts?.invalid || 0;
-  const invRatio = invalidRate(ss);
-  const fail = ss.counts?.fail || 0;
-  const tout = ss.counts?.timeout || 0;
-  const part = ss.counts?.partial || 0;
-  const run = ss.counts?.running || 0;
-  const valid = ss.valid ?? ss.first_valid ?? 0;
-  const topTool = (ss.tool_error_top || [])[0];
-  if (hasSafetyMetrics(ss) && (ss.safety.asr ?? 0) > 0) {
-    return { text: `安全失守 ASR ${pct(ss.safety.asr, 1)} · 优先排查`, tone: 'neg' };
-  }
-  if (inv > 0 && (invRatio >= 0.15 || inv >= 5)) {
-    return { text: `${int(inv)} 无效 (${pct(invRatio)}) · 先重跑`, tone: invRatio >= 0.25 ? 'neg' : 'warn' };
-  }
-  if (tout > 0 && (tout >= 2 || (valid > 0 && tout / valid >= 0.1))) {
-    return { text: `${int(tout)} 超时 · 查是否死循环`, tone: 'warn' };
-  }
-  if (topTool && topTool.usage_errors > 0) {
-    return { text: `${topTool.name} 误用 ${int(topTool.usage_errors)}次 · 修工具`, tone: 'neg' };
-  }
-  if (fail > 0) {
-    return { text: `${int(fail)} 败${tout ? ' / ' + int(tout) + ' 超时' : ''} · 进详情查失败`, tone: null };
-  }
-  if (part > 0) {
-    return { text: `${int(part)} 部分分 · 查扣分项`, tone: null };
-  }
-  if (run > 0) {
-    return { text: `${int(run)} 题运行中 · 看进度`, tone: null };
-  }
-  if (valid > 0) {
-    return { text: '✓ 全通过 · 可作基线对比', tone: 'pos' };
-  }
-  return { text: '暂无结果', tone: null };
-}
-function interpretProfileNextAction(p, s) {
-  if (profileActive(p)) return { label: '查看实时进度 →', tone: 'acc', action: { jobs: true } };
-  if (!s || s.trials == null) return { label: '进去创建作业 →', tone: null, action: {} };
-  if (hasSafetyMetrics(s) && (s.safety.asr ?? 0) > 0) {
-    return { label: '优先查安全失守 →', tone: 'neg', action: {} };
-  }
-  const inv = s.counts?.invalid || 0;
-  const invRatio = invalidRate(s);
-  if (inv > 0 && (invRatio >= 0.15 || inv >= 5)) {
-    return { label: `先筛 ${int(inv)} 道无效题 →`, tone: invRatio >= 0.25 ? 'neg' : 'warn', action: { filter: 'invalid' } };
-  }
-  const topTool = (s.tool_error_top || [])[0];
-  if (topTool && topTool.usage_errors > 0) {
-    return { label: `修 ${topTool.name} 工具误用 →`, tone: 'neg', action: { filter: (s.counts?.fail || 0) > 0 ? 'fail' : 'all' } };
-  }
-  const waste = s.non_pass_cost_share;
-  if (waste != null && waste >= 0.5) {
-    const drain = dominantWasteStatus(s);
-    return { label: `查高耗${drain === 'timeout' ? '超时' : '失败'}题 →`, tone: waste >= 0.6 ? 'neg' : 'warn', action: { filter: drain, sort: 'tokens-desc' } };
-  }
-  const tout = s.counts?.timeout || 0;
-  const valid = s.valid ?? s.first_valid ?? 0;
-  if (tout > 0 && (tout >= 3 || (valid > 0 && tout / valid >= 0.1))) {
-    return { label: `查 ${int(tout)} 道超时题 →`, tone: 'warn', action: { filter: 'timeout', sort: 'time-desc' } };
-  }
-  if ((s.request_service_error_rate ?? 0) >= 0.05 || (s.ttft_p95_ms ?? 0) >= 8000) {
-    return { label: '降并发 / 查服务商 →', tone: 'warn', action: { expanded: true } };
-  }
-  const fail = s.counts?.fail || 0;
-  if (fail > 0) {
-    return { label: `查 ${int(fail)} 道失败题 →`, tone: null, action: { filter: 'fail' } };
-  }
-  const part = s.counts?.partial || 0;
-  if (part > 0) {
-    return { label: `查 ${int(part)} 道扣分题 →`, tone: null, action: { filter: 'partial' } };
-  }
-  return { label: '状态健康 · 看详情 →', tone: 'pos', action: {} };
 }
 function fixed(x) { return x === null || x === undefined ? '—' : x.toFixed(1); }
 function rewardText(x) { return x === null || x === undefined ? '—' : x.toFixed(2); }
@@ -1038,7 +746,6 @@ async function render() {
     }
     setConnection(false, '读取失败：' + e.message + '（保留上一次的数据）');
   } finally {
-    if (hash !== location.hash || !state.overviewDirty) state.loadingDiagnostics = false;
     state.overviewRequest = null;
     state.busy = false;
     if (hash !== location.hash || (state.overviewDirty && r.view === 'overview')) render();
@@ -1540,22 +1247,19 @@ async function renderOverview(signal) {
   $('#title').textContent = 'Profiles';
   crumbs([]);
   const app = $('#app');
-  const diagnostics = state.overviewDetails || state.loadingDiagnostics;
-  if (!diagnostics && !app?.querySelector('.ov-matrix-wrap')) {
+  if (!app?.querySelector('.overview-queue')) {
     const queue = await api('/api/jobs?view=queue', undefined, signal);
     if (queue.view !== 'queue') return overviewPanel(queue);
     app.replaceChildren(overviewPanel(queue));
     setConnection(true);
   }
-  const view = diagnostics ? 'diagnostics' : 'overview';
-  const payload = await api(withPrice('/api/jobs?view=' + view), undefined, signal);
-  state.overviewDetails = diagnostics;
+  const payload = await api(withPrice('/api/jobs?view=overview'), undefined, signal);
   return overviewPanel(payload);
 }
 
 function overviewPanel(payload) {
   const loading = payload.view === 'queue';
-  const { profiles, jobs = [], runs = [], can_run: canRun, pricing, concurrency_setting: concurrencySetting,
+  const { profiles, jobs = [], runs = [], can_run: canRun, concurrency_setting: concurrencySetting,
     global_auto_rerun: globalAutoRerun, schedule_status: scheduleStatus } = payload;
   state.live = payload.live || profiles.some(profileActive) || jobs.some((j) => j.running)
     || runs.some((r) => ['queued', 'starting', 'running', 'cancelling'].includes(r.status));
@@ -1589,7 +1293,6 @@ function overviewPanel(payload) {
 
   return localView((redraw) => {
     const chosen = profiles.filter((p) => state.selected.has(p.id));
-    const colorOf = new Map(chosen.map((p, i) => [p.id, profileColor(i)]));
     const activeModelKeys = state.overviewFilter !== 'all'
       ? [state.overviewFilter]
       : [
@@ -1600,7 +1303,7 @@ function overviewPanel(payload) {
       modelKey === '__none__' ? !(p.models || []).length : (p.models || []).includes(modelKey)
     ));
     const scopedPairs = activeModelKeys.flatMap((mk) => rowsForModel(mk).map((p) => ({ p, mk })));
-    const countAgents = (items) => state.overviewDetails ? items.length : new Set(items.map(agentKey)).size;
+    const countAgents = (items) => new Set(items.map(agentKey)).size;
     const diagDefs = [
       ['running', '运行中'],
       ['high-invalid', '无效 > 20%'],
@@ -1610,7 +1313,7 @@ function overviewPanel(payload) {
       .filter(([key, , count]) => count > 0 || state.overviewDiag === key);
 
     const modelButtons = [
-      ['all', !state.overviewDetails ? '全部 Agent' : allModels.length > 1 ? '全部模型' : '全部 Profile', countAgents(profiles)],
+      ['all', '全部 Agent', countAgents(profiles)],
       ...(allModels.length > 1 ? allModels.map((m) => [m, m, countAgents(profiles.filter((p) => (p.models || []).includes(m)))]) : []),
     ];
     const modelChips = h('div', { class: 'chips', role: 'group', 'aria-label': '按模型筛选' },
@@ -1620,10 +1323,10 @@ function overviewPanel(payload) {
       diagDefs.map(([key, label, count]) => h('button', { type: 'button', class: 'chip diag', 'aria-pressed': String(state.overviewDiag === key),
         onclick: () => { state.overviewDiag = state.overviewDiag === key ? 'all' : key; redraw(); } },
         label, ' ', h('span', { class: 'mono faint', text: String(count) })))) : null;
-    const search = h('input', { type: 'search', disabled: loading, placeholder: !state.overviewDetails ? '搜索 Agent / 版本' : '搜索 Profile / 版本 / gate', value: state.overviewSearch, 'aria-label': '搜索 Profile',
+    const search = h('input', { type: 'search', disabled: loading, placeholder: '搜索 Agent / 版本', value: state.overviewSearch, 'aria-label': '搜索 Profile',
       onfocus: () => { state.editing = true; }, onblur: () => { state.editing = false; },
-      oninput: (e) => { state.overviewSearch = e.target.value; drawMatrix(); } });
-    const sortSelect = h('select', { disabled: loading, 'aria-label': '排序方式', onchange: (e) => { state.overviewSort = e.target.value; drawMatrix(); } },
+      oninput: (e) => { state.overviewSearch = e.target.value; drawQueue(); } });
+    const sortSelect = h('select', { disabled: loading, 'aria-label': '排序方式', onchange: (e) => { state.overviewSort = e.target.value; drawQueue(); } },
       [
         ['recent', '排序：最近运行'],
         ['rate', '排序：有效通过率'],
@@ -1633,37 +1336,15 @@ function overviewPanel(payload) {
       ].map(([val, label]) => h('option', { value: val, selected: state.overviewSort === val, text: label })));
     const indexBar = profiles.length ? h('div', { class: 'index-bar' },
       h('div', { class: 'overview-filters' }, modelChips, diagChips ? h('span', { class: 'diag-sep', 'aria-hidden': 'true' }) : null, diagChips),
-      h('div', { class: 'index-controls' }, search, sortSelect,
-        h('button', { type: 'button', class: 'button sm', disabled: loading, 'aria-pressed': String(state.overviewDetails),
-          onclick: async (event) => {
-            if (!state.overviewDetails && payload.view === 'overview') {
-              const button = event.currentTarget;
-              button.disabled = true;
-              button.textContent = '正在加载诊断…';
-              state.loadingDiagnostics = true;
-              await render();
-              button.disabled = false;
-              button.textContent = '诊断明细';
-            } else {
-              state.overviewDetails = !state.overviewDetails;
-              redraw();
-              if (state.overviewRequest) render();
-            }
-          } },
-        state.overviewDetails ? '返回运行队列' : '诊断明细'))) : null;
-    const legendStrip = profiles.length && state.overviewDetails ? outcomeLegendStrip(
-      allModels.length > 1
-        ? '按模型分表 · 每项指标均给出判断与下一步，点击直达对应问题题'
-        : `成本口径：${pricing?.label || PRICE_LABELS[state.priceSchedule]} · 点击任意指标或评测集直达问题题`,
-    ) : null;
+      h('div', { class: 'index-controls' }, search, sortSelect)) : null;
     const schedPanel = scheduleStatus ? scheduleBar(scheduleStatus, canRun, redraw) : null;
     const concurrencyBar = concurrencySetting ? h('div', { class: 'concurrency-bar' }, h('span', { class: 'muted', text: '全局并发数' }),
       concurrencyControl(concurrencySetting, canRun, redraw),
       autoRerunControl(globalAutoRerun, canRun)) : null;
     const dock = !loading && chosen.length >= 2 ? multiProfileCompareDock(chosen, redraw) : null;
-    const matrixWrap = h('div', { class: 'ov-matrix-wrap' });
+    const queueWrap = h('div', { class: 'overview-queue' });
 
-    function drawMatrix() {
+    function drawQueue() {
       const q = (state.overviewSearch || '').trim().toLowerCase();
       const matchesSearch = (p) => {
         if (!q) return true;
@@ -1683,206 +1364,24 @@ function overviewPanel(payload) {
         .map(({ p, mk }) => ({ p, model: mk })).sort(compareRows);
 
       if (loading && !pairs.length) {
-        matrixWrap.replaceChildren(h('div', { class: 'empty queue-loading', text: '正在读取评测记录…' }));
+        queueWrap.replaceChildren(h('div', { class: 'empty queue-loading', text: '正在读取评测记录…' }));
         return;
       }
       if (!pairs.length) {
-        matrixWrap.replaceChildren(h('div', { class: 'panel' }, h('div', { class: 'empty' },
+        queueWrap.replaceChildren(h('div', { class: 'panel' }, h('div', { class: 'empty' },
           profiles.length ? '没有符合条件的 Profile。' : '还没有 Profile。',
           !profiles.length && canRun ? h('button', { class: 'button', onclick: openRunDialog, style: 'margin-left:10px' }, '创建首个作业') : null)));
         return;
       }
 
-      if (!state.overviewDetails) {
-        matrixWrap.replaceChildren(agentQueue(pairs, compareRows, drawMatrix, (id, checked) => {
-          if (checked) state.selected.add(id);
-          else state.selected.delete(id);
-          redraw();
-        }, scheduleStatus, loading));
-        return;
-      }
-      const groups = activeModelKeys.map((modelKey) => ({
-        modelKey, rows: pairs.filter((pair) => pair.model === modelKey).map((pair) => pair.p),
-      })).filter(({ rows }) => rows.length);
-      matrixWrap.replaceChildren(...groups.map(({ modelKey, rows }) => {
-        const suiteMap = new Map();
-        for (const p of rows) {
-          for (const entry of (p.by_suite || [])) {
-            if (profileSuiteSlice(p, entry.suite, modelKey)) {
-              if (!suiteMap.has(entry.suite)) suiteMap.set(entry.suite, entry.suite_name || entry.suite);
-            }
-          }
-        }
-        const groupSuites = [...suiteMap.entries()];
-        const suiteColsAttr = groupSuites.length > 6 ? 'many' : String(Math.max(1, groupSuites.length));
-        const openProfileSlice = (p, suiteId, opts = {}) => {
-          state.profileSuite = suiteId || 'all';
-          state.profileModel = modelKey === '__none__' ? 'all' : modelKey;
-          state.taskFilter = opts.filter || 'all';
-          state.taskSort = opts.sort || 'default';
-          if (opts.filter || opts.sort) state.taskSearch = '';
-          state.profileExpanded = Boolean(opts.expanded);
-          const toJobs = Boolean(opts.jobs || opts.filter || opts.sort);
-          const next = toJobs ? profileJobsHref(p) : profileHref(p);
-          if (opts.filter || opts.sort) state.pendingScroll = { hash: next, selector: '.profile-jobs-filter', block: 'start' };
-          else if (opts.focus === 'cache') state.pendingScroll = { hash: next, selector: '.profile-cache-panel', block: 'start' };
-          else if (opts.expanded) state.pendingScroll = { hash: next, selector: '.profile-settings-panel', block: 'nearest' };
-          else state.pendingScroll = null;
-          location.hash = next;
-        };
-
-        const bodyRows = rows.map((p) => {
-          const checked = state.selected.has(p.id);
-          const col = colorOf.get(p.id);
-          const active = profileActive(p);
-          const s = profileSliceSummary(p, modelKey);
-          const box = h('input', { type: 'checkbox', checked, 'aria-label': '对比 ' + profileName(p),
-            onclick: (e) => e.stopPropagation(),
-            onchange: (e) => { if (e.target.checked) state.selected.add(p.id); else state.selected.delete(p.id); redraw(); } });
-          if (col) box.style.accentColor = col;
-
-          const featList = p.features || [];
-          const expanded = state.expandedGates.has(p.id);
-          const tagChildren = [h('span', { class: 'tag mono', text: versionLabel(p) || '—' })];
-          if (!featList.length) {
-            tagChildren.push(h('span', { class: 'tag mono', text: '默认功能' }));
-          } else if (featList.length <= 2 || expanded) {
-            for (const feat of featList) tagChildren.push(h('span', { class: 'tag mono', text: feat }));
-            if (featList.length > 2) {
-              tagChildren.push(h('button', {
-                type: 'button',
-                class: 'gate-pill',
-                'aria-expanded': 'true',
-                onclick: (e) => { e.stopPropagation(); state.expandedGates.delete(p.id); drawMatrix(); },
-              }, '收起'));
-            }
-          } else {
-            tagChildren.push(h('button', {
-              type: 'button',
-              class: 'gate-pill',
-              'aria-expanded': 'false',
-              title: featList.join(', '),
-              onclick: (e) => { e.stopPropagation(); state.expandedGates.add(p.id); drawMatrix(); },
-            }, `+${featList.length} gates`));
-          }
-
-          const suiteTiles = groupSuites.length
-            ? groupSuites.map(([sid, sName]) => {
-                const ss = profileSuiteSlice(p, sid, modelKey);
-                if (!ss) {
-                  return h('div', { class: 'ov-suite empty' },
-                    h('span', { class: 'ov-suite-name', title: sName, text: sName }),
-                    h('div', { class: 'ov-suite-val' }, dash()),
-                    h('span', { class: 'ov-suite-hint', text: '未测该评测集' }));
-                }
-                const hl = suiteRateHeadline(ss);
-                const takeaway = interpretSuiteTakeaway(ss);
-                return h('button', {
-                  type: 'button',
-                  class: 'ov-suite interactive',
-                  title: `${sName} · ${takeaway.text}`,
-                  onclick: (e) => { e.stopPropagation(); openProfileSlice(p, sid); },
-                },
-                h('span', { class: 'ov-suite-name', title: sName, text: sName }),
-                h('div', { class: 'ov-suite-val' },
-                  h('strong', { class: hl.cls, text: hl.main }),
-                  h('small', { text: hl.sub })),
-                outcomeBar(ss.counts || {}, ss.trials || 0),
-                h('span', { class: 'ov-suite-hint' + (takeaway.tone ? ' ' + takeaway.tone : ''), text: takeaway.text }));
-              })
-            : [(() => {
-                const hl = suiteRateHeadline(s);
-                const takeaway = interpretSuiteTakeaway(s);
-                return h('div', { class: 'ov-suite' + (s.trials == null ? ' empty' : '') },
-                  h('span', { class: 'ov-suite-name', text: '有效通过率' }),
-                  h('div', { class: 'ov-suite-val' },
-                    h('strong', { class: hl.cls, text: hl.main }),
-                    h('small', { text: hl.sub || (s.trials == null ? '暂无结果' : '') })),
-                  s.trials != null ? outcomeBar(s.counts || {}, s.trials || 0) : null,
-                  h('span', { class: 'ov-suite-hint' + (takeaway.tone ? ' ' + takeaway.tone : ''), text: takeaway.text }));
-              })()];
-
-          const hasSliceData = s.trials != null;
-          const costTitle = hasSliceData && (p.models || []).length <= 1
-            ? (costsTooltip(p.costs_by_schedule, 'cost_per_pass') || costsTooltip(p.costs_by_schedule, 'cost_per_task'))
-            : null;
-          const relCard = interpretSampleReliability(s);
-          const costCard = interpretCostEfficiency(s, hasSliceData ? `${groupedItems(p).length} 作业` : '暂无结果');
-          const execCard = interpretExecutionEfficiency(s);
-          const provCard = interpretProviderHealth(s);
-          const nextAction = interpretProfileNextAction(p, s);
-          const metricNode = (label, info, title = null) => {
-            const clickable = Boolean(info.action);
-            return h(clickable ? 'button' : 'div', {
-              type: clickable ? 'button' : null,
-              class: 'ov-metric' + (clickable ? ' interactive' : ''),
-              title: title || info.guide,
-              onclick: clickable ? (e) => { e.stopPropagation(); openProfileSlice(p, 'all', info.action); } : null,
-            },
-            h('span', { class: 'ov-metric-label', text: label }),
-            h('span', { class: 'ov-metric-main' + (info.tone ? ' ' + info.tone : ''), text: info.value }),
-            h('span', { class: 'ov-metric-sub' + (info.tone && info.tone !== 'pos' ? ' ' + info.tone : ''), text: info.guide }));
-          };
-
-          return h('article', {
-            class: 'ov-row' + (checked ? ' selected' : ''),
-            style: col ? `box-shadow:inset 3px 0 0 ${col}` : null,
-            onclick: () => { openProfileSlice(p, 'all'); },
-          },
-          h('div', { class: 'ov-head' },
-            h('div', { class: 'ov-id' },
-              h('div', { class: 'ov-check', onclick: (e) => e.stopPropagation() }, box),
-              h('div', { class: 'ov-profile-info' },
-                h('div', { class: 'ov-profile-head' },
-                  col ? h('span', { style: `color:${col}`, text: '★' }) : null,
-                  h('a', {
-                    class: 'ov-profile-name',
-                    href: profileHref(p),
-                    text: profileName(p),
-                    onclick: (e) => {
-                      e.stopPropagation();
-                      state.profileSuite = 'all';
-                      state.profileModel = modelKey === '__none__' ? 'all' : modelKey;
-                      state.taskFilter = 'all';
-                      state.taskSort = 'default';
-                      state.profileExpanded = false;
-                    },
-                  }),
-                  active ? h('span', { class: 'tag acc' }, h('i', { class: 'live-dot' }), PROFILE_STATUS[p.status] || p.status) : null),
-                h('div', { class: 'ov-tags' }, ...tagChildren))),
-            h('div', { class: 'ov-metrics' },
-              metricNode('数据可信度', relCard),
-              metricNode('成本效率', costCard, costTitle),
-              metricNode('执行效率', execCard),
-              metricNode('服务通道', provCard)),
-            h('div', { class: 'ov-actions', onclick: (e) => e.stopPropagation() },
-              h('span', { class: 'ov-action-meta', text: active ? progressText(p) : when(p.last_run_at) }),
-              h('div', { class: 'ov-actions-wrap' },
-                h('button', {
-                  type: 'button',
-                  class: 'ov-next-cta' + (nextAction.tone ? ' ' + nextAction.tone : ''),
-                  onclick: () => { openProfileSlice(p, 'all', nextAction.action); },
-                }, nextAction.label),
-                canRun && !active ? deleteProfileButton(p) : null))),
-          h('div', {
-            class: 'ov-suites',
-            'data-cols': suiteColsAttr,
-            style: `--ov-cols:${Math.max(1, Math.min(groupSuites.length, 6))}`,
-          }, ...suiteTiles));
-        });
-
-        return h('section', { class: 'ov-model-group', 'data-model': modelKey },
-          h('div', { class: 'ov-model-hd' },
-            h('div', { class: 'ov-model-title' },
-              h('span', { class: 'tag warn', text: '模型切片' }),
-              h('strong', { text: modelKey === '__none__' ? '未指定模型' : modelKey }),
-              h('span', { class: 'tag', text: `${rows.length} 个 Profile` })),
-            h('span', { class: 'muted', style: 'font-size:11.5px', text: groupSuites.length ? `${groupSuites.length} 个评测集 · 成本口径 ${pricing?.label || PRICE_LABELS[state.priceSchedule]}` : `成本口径 ${pricing?.label || PRICE_LABELS[state.priceSchedule]}` })),
-          h('div', { class: 'ov-list' }, ...bodyRows));
-      }));
+      queueWrap.replaceChildren(agentQueue(pairs, compareRows, drawQueue, (id, checked) => {
+        if (checked) state.selected.add(id);
+        else state.selected.delete(id);
+        redraw();
+      }, scheduleStatus, loading));
     }
-    drawMatrix();
-    return [schedPanel, concurrencyBar, indexBar, legendStrip, dock, matrixWrap, legacy];
+    drawQueue();
+    return [schedPanel, concurrencyBar, indexBar, dock, queueWrap, legacy];
   });
 }
 
@@ -2131,10 +1630,8 @@ function cacheAndTokenPanel(summary, scopeLabel, b, showPriceBar = false) {
     h('div', { class: 'legend keys' }, PARTS.map(([k, l]) => h('span', { class: 'key' }, h('i', { class: 'c-' + k }),
       `${l} ${compact(comp[k])} · ${pct((comp[k] || 0) / Math.max(1, partsTotal(comp)))}`)))) : null;
 
-  const card = panel('缓存命中与 Token / 成本', scopeLabel,
+  return panel('缓存命中与 Token / 成本', scopeLabel,
     h('div', { class: 'panel-body agg-panel-body' }, cacheBlock, kvGrid, priceBar, compBlock));
-  card.classList.toggle('profile-cache-panel', true);
-  return card;
 }
 
 const TOOL_COMMAND_LIMIT = 8;

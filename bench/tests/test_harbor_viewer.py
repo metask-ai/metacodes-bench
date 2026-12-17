@@ -871,9 +871,9 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(card["by_suite"][0]["by_model"][0]["summary"]["valid"], 1)
             full = json.loads(self.get("/api/jobs")[2])
             self.assertEqual(full["runs"][0], run)
-            details = json.loads(self.get("/api/jobs?view=diagnostics")[2])
-            self.assertEqual(details["profiles"][0]["costs_by_schedule"], full["profiles"][0]["costs_by_schedule"])
-            self.assertNotIn("worker_summary", details["runs"][0])
+            self.assertIn("costs_by_schedule", full["profiles"][0])
+            self.assertNotIn("costs_by_schedule", card)
+            self.assertEqual(self.get("/api/jobs?view=diagnostics")[0], 400)
 
     def test_api(self):
         status, _, body = self.get("/api/jobs")
@@ -1427,14 +1427,6 @@ const ctx = {{
     addEventListener() {{}},
   }},
 }};
-function showDiagnostics(root) {{
-  const nodes = [root];
-  for (const node of nodes) {{
-    if (node.tagName === 'button' && node.textContent === '诊断明细') return node.dispatch('click');
-    nodes.push(...(node.children || []));
-  }}
-  throw new Error('missing diagnostics control');
-}}
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync({json.dumps(str(self.VIEWER_JS))}, 'utf8'), ctx);
 {script}
@@ -1470,7 +1462,7 @@ ctx.api = async (url) => url === '/api/workbench'
         self.assertIn("登录失败（退出码 2）", result["texts"])
         self.assertIn("error: unknown login/logout argument '--reauth'", result["texts"])
 
-    def test_profiles_show_queue_before_scores_and_request_diagnostics_on_demand(self):
+    def test_profiles_show_queue_before_scores_without_diagnostics(self):
         result = self._run_js("""
 FakeNode.prototype.querySelector = () => null;
 for (const id of ['#app', '#connection', '#error', '#updated']) nodes[id] = new FakeNode('div');
@@ -1492,17 +1484,16 @@ ctx.api = async (url) => {
   finish();
   await pending;
   const scores = nodes['#app'].textContent;
-  showDiagnostics(nodes['#app']);
-  await new Promise((resolve) => setImmediate(resolve));
-  console.log(JSON.stringify({ calls, preview, scores, details: nodes['#app'].textContent }));
+  console.log(JSON.stringify({ calls, preview, scores }));
 })();
 """)
-        self.assertEqual(result["calls"], ["/api/jobs?view=queue", "/api/jobs?view=overview", "/api/jobs?view=diagnostics"])
+        self.assertEqual(result["calls"], ["/api/jobs?view=queue", "/api/jobs?view=overview"])
         self.assertIn("agent-a", result["preview"])
         self.assertIn("运行中", result["preview"])
         self.assertIn("正在汇总", result["preview"])
         self.assertIn("2 / 3 trial", result["scores"])
-        self.assertIn("返回运行队列", result["details"])
+        self.assertNotIn("诊断明细", result["preview"])
+        self.assertNotIn("诊断明细", result["scores"])
 
     def test_create_run_stays_visible_during_overview_refresh(self):
         result = self._run_js("""
@@ -1668,64 +1659,6 @@ ctx.api = async (url) => jobs[decodeURIComponent(url.split('name=')[1])];
         self.assertIn("前沿", row_b[4])
         self.assertIn("$0.015", row_a[5])
         self.assertIn("$0.020", row_b[5])
-
-    def test_profile_overview_collapses_many_gates_and_expands_each_tag(self):
-        result = self._run_js("""
-const payload = {
-  can_run: true,
-  jobs: [],
-  runs: [],
-  profiles: [
-    {
-      id: 'prof-gates', name: 'profile-0.12.0-111110000', status: 'finished',
-      created_at: '2026-11-27T01:00:00Z', last_run_at: '2026-11-27T01:29:00Z',
-      metacodes: { label: '0.12.0' }, profile_version_label: 'v0.12.0',
-      models: ['metask/DeepSeek-V4.1-Flash-1017'],
-      features: ['verification_final_gate', 'requirement_ledger', 'test_integrity', 'delivery_cadence', 'stall_gate'],
-      items: [],
-      summary: { first_pass_rate: 0.53, first_passed: 59, first_valid: 112, counts: { pass: 59 }, trials: 112, cost_per_task: 11.78, initial_input_tokens_mean: 16200 },
-    },
-    {
-      id: 'prof-plain', name: 'profile-0.12.0-plain', status: 'finished',
-      created_at: '2026-11-26T01:00:00Z', last_run_at: '2026-11-26T01:29:00Z',
-      metacodes: { label: '0.12.0' }, profile_version_label: 'v0.12.0',
-      models: ['metask/DeepSeek-V4.1-Flash-1017'],
-      features: [],
-      items: [],
-      summary: { first_pass_rate: 0.5, first_passed: 1, first_valid: 2, counts: { pass: 1 }, trials: 2, cost_per_task: 1.0, initial_input_tokens_mean: 1000 },
-    },
-  ],
-};
-ctx.api = async () => payload;
-(async () => {
-  const root = await vm.runInContext('renderOverview', ctx)();
-  showDiagnostics(root);
-  const walk = (n, acc = []) => { acc.push(n); for (const c of n.children || []) walk(c, acc); return acc; };
-  const readTags = () => walk(root).filter((n) => n.className === 'ov-tags').map((group) => group.children.map((child) => child.textContent));
-  const collapsed = readTags();
-  const expandBtn = walk(root).find((n) => n.className === 'gate-pill');
-  const title = expandBtn.attrs.title;
-  expandBtn.dispatch('click');
-  const expanded = readTags();
-  const collapseBtn = walk(root).find((n) => n.className === 'gate-pill');
-  collapseBtn.dispatch('click');
-  const recollapsed = readTags();
-  console.log(JSON.stringify({ collapsed, title, expanded, recollapsed }));
-})();
-""")
-        self.assertEqual(result["collapsed"], [
-            ["v0.12.0", "+5 gates"],
-            ["v0.12.0", "默认功能"],
-        ])
-        self.assertEqual(
-            result["title"],
-            "verification_final_gate, requirement_ledger, test_integrity, delivery_cadence, stall_gate",
-        )
-        self.assertEqual(result["expanded"], [
-            ["v0.12.0", "verification_final_gate", "requirement_ledger", "test_integrity", "delivery_cadence", "stall_gate", "收起"],
-            ["v0.12.0", "默认功能"],
-        ])
-        self.assertEqual(result["recollapsed"], result["collapsed"])
 
     def test_cross_profile_compare_dock_prefers_authoritative_run(self):
         result = self._run_js("""
@@ -2233,7 +2166,7 @@ ctx.api = async () => profile;
         self.assertTrue(result["hasDrawerOnJobs"])
         self.assertFalse(result["hasAggGridOnJobs"])
 
-    def test_profile_split_navigation_drilldown_and_diagnostic_targets(self):
+    def test_profile_split_navigation_and_drilldown(self):
         result = self._run_js("""
 const walk = (n, acc = []) => { acc.push(n); for (const c of n.children || []) walk(c, acc); return acc; };
 const hasClass = (n, cls) => (n.className || '').split(' ').includes(cls);
@@ -2323,20 +2256,9 @@ ctx.document.querySelector = (sel) => {
   st.runDraft = null;
 
   const ov = await vm.runInContext('renderOverview', ctx)();
-  showDiagnostics(ov);
-  const ovRow = walk(ov).find((n) => hasClass(n, 'ov-row'));
-  const liveCta = walk(ovRow).find((n) => hasClass(n, 'ov-next-cta'));
-  liveCta.dispatch('click');
-  const afterLiveCta = { hash: ctx.location.hash, pendingScroll: st.pendingScroll };
-
-  const execMetric = walk(ovRow).filter((n) => hasClass(n, 'ov-metric'))[2];
-  execMetric.dispatch('click');
-  const afterOvCacheClick = { hash: ctx.location.hash, expanded: st.profileExpanded, pendingScroll: st.pendingScroll };
-
-  ctx.location.hash = '#/profile/prof-nav';
+  walk(ov).find((n) => hasClass(n, 'home-action')).dispatch('click');
+  const afterOpen = ctx.location.hash;
   await vm.runInContext('render', ctx)();
-  const afterOvCacheRender = { scrolled: [...scrolled], pendingScroll: st.pendingScroll, expanded: st.profileExpanded };
-  scrolled.length = 0;
 
   const kpis = walk(appNode).filter((n) => hasClass(n, 'ribbon-kpi'));
   const kpiTags = kpis.map((k) => k.tagName);
@@ -2365,9 +2287,7 @@ ctx.document.querySelector = (sel) => {
   console.log(JSON.stringify({
     afterSingleSubmit,
     afterBatchSubmit,
-    afterLiveCta,
-    afterOvCacheClick,
-    afterOvCacheRender,
+    afterOpen,
     kpiTags,
     hasGuides,
     afterFailPillClick,
@@ -2377,13 +2297,7 @@ ctx.document.querySelector = (sel) => {
 """)
         self.assertEqual(result["afterSingleSubmit"], "#/profile/prof-nav/jobs")
         self.assertEqual(result["afterBatchSubmit"], "#/batch/batch-9")
-        self.assertEqual(result["afterLiveCta"], {"hash": "#/profile/prof-nav/jobs", "pendingScroll": None})
-        self.assertEqual(result["afterOvCacheClick"]["hash"], "#/profile/prof-nav")
-        self.assertFalse(result["afterOvCacheClick"]["expanded"])
-        self.assertEqual(result["afterOvCacheClick"]["pendingScroll"]["selector"], ".profile-cache-panel")
-        self.assertIsNone(result["afterOvCacheRender"]["pendingScroll"])
-        self.assertFalse(result["afterOvCacheRender"]["expanded"])
-        self.assertIn("profile-cache-panel", result["afterOvCacheRender"]["scrolled"][0]["className"])
+        self.assertEqual(result["afterOpen"], "#/profile/prof-nav")
         self.assertTrue(result["kpiTags"] and all(t == "div" for t in result["kpiTags"]))
         self.assertFalse(result["hasGuides"])
         self.assertEqual(result["afterFailPillClick"]["hash"], "#/profile/prof-nav/jobs")
@@ -2494,11 +2408,16 @@ ctx.api = async () => {
   const history = walk(ov).find((n) => n.className === 'home-lane-row').textContent;
   if (queue.length !== 1 || !initial.includes('运行中') || !history.includes('在队列中') || !history.includes('空闲'))
     throw Error('active and historical versions must share one queue entry');
-  showDiagnostics(ov);
-  for (const box of walk(ov).filter((n) => n.tagName === 'input' && n.attrs.type === 'checkbox')) {
+  const checkProfile = () => {
+    const box = walk(ov).find((n) => n.tagName === 'input' && n.attrs.type === 'checkbox');
     box.checked = true;
     box.dispatch('change');
-  }
+  };
+  checkProfile();
+  const activePicker = walk(ov).find((n) => n.attrs?.['aria-label'] === 'MetaCodes 版本与模型');
+  activePicker.value = JSON.stringify(['p2', 'm2']);
+  activePicker.dispatch('change');
+  checkProfile();
   const hasDock = walk(ov).some((n) => n.className === 'compare-dock');
   walk(ov).find((n) => n.tagName === 'button' && n.textContent === '清空').dispatch('click');
   const clearedDock = !walk(ov).some((n) => n.className === 'compare-dock');
@@ -3594,7 +3513,7 @@ console.log(JSON.stringify({
         self.assertIn("20.0%", result["mixedProvider"])
         self.assertIn("/ 10", result["mixedProvider"])
 
-    def test_overview_model_sliced_matrix_and_diagnostic_filters(self):
+    def test_overview_queue_scores_and_quick_filters(self):
         result = self._run_js("""
 const walk = (n, acc = []) => { acc.push(n); for (const c of n.children || []) walk(c, acc); return acc; };
 const payload = {
@@ -3666,26 +3585,23 @@ let fetches = 0;
 ctx.api = async () => { fetches += 1; return payload; };
 (async () => {
   const root = await vm.runInContext('renderOverview', ctx)();
-  showDiagnostics(root);
-  const groups = () => walk(root).filter((n) => n.className === 'ov-model-group').map((g) => ({
-    model: g.attrs['data-model'],
-    rows: walk(g).filter((n) => (n.className || '').includes('ov-row')).map((r) => r.textContent),
-  }));
-  const initial = groups();
+  const rows = () => walk(root).filter((n) => n.className === 'home-lane-row').map((n) => n.textContent);
+  const initial = rows();
   const invChip = walk(root).find((n) => n.tagName === 'button' && (n.className || '').includes('diag') && n.textContent.startsWith('无效 > 20%'));
   invChip.dispatch('click');
-  const onlyInvalid = groups();
+  const onlyInvalid = rows();
   walk(root).find((n) => n.tagName === 'button' && (n.className || '').includes('diag') && n.textContent.startsWith('无效 > 20%')).dispatch('click');
-  const restored = groups();
+  const restored = rows();
   console.log(JSON.stringify({ fetches, initial, onlyInvalid, restored }));
 })();
 """)
         self.assertEqual(result["fetches"], 1)
-        self.assertEqual([g["model"] for g in result["initial"]], ["model-ds", "model-glm"])
-        self.assertIn("33%", result["initial"][0]["rows"][0])
-        self.assertIn("均分 0.85", result["initial"][1]["rows"][0])
-        self.assertEqual([g["model"] for g in result["onlyInvalid"]], ["model-ds"])
-        self.assertEqual([g["model"] for g in result["restored"]], ["model-ds", "model-glm"])
+        self.assertEqual(len(result["initial"]), 2)
+        self.assertIn("model-ds", result["initial"][0])
+        self.assertIn("33%", result["initial"][0])
+        self.assertIn("均分 0.85", result["initial"][1])
+        self.assertEqual(result["onlyInvalid"], result["initial"][:1])
+        self.assertEqual(result["restored"], result["initial"])
 
     def test_profile_anomaly_radar_conditional_metrics_and_tool_hotspots(self):
         result = self._run_js("""
@@ -3828,18 +3744,16 @@ let mode = 'overview';
 ctx.api = async () => mode === 'overview' ? { jobs: [], runs: [], profiles: [profileRow] } : profileRow;
 (async () => {
   const ovRoot = await vm.runInContext('renderOverview', ctx)();
-  showDiagnostics(ovRoot);
-  const groups = () => walk(ovRoot).filter((n) => n.className === 'ov-model-group').map((g) => ({
-    model: g.attrs['data-model'],
-    rows: walk(g).filter((n) => (n.className || '').includes('ov-row')).map((r) => r.textContent),
-  }));
-  const ovAll = groups();
-  walk(ovRoot).find((n) => n.tagName === 'button' && (n.className || '').includes('diag') && n.textContent.startsWith('无效 > 20%')).dispatch('click');
-  const ovInv = groups();
-  walk(ovRoot).find((n) => n.tagName === 'button' && (n.className || '').includes('diag') && n.textContent.startsWith('浪费 > 50%')).dispatch('click');
-  const ovWaste = groups();
-  walk(ovRoot).find((n) => n.tagName === 'button' && (n.className || '').includes('diag') && n.textContent.startsWith('TTFT P95')).dispatch('click');
-  const ovTtft = groups();
+  const row = () => walk(ovRoot).find((n) => n.className === 'home-lane-row');
+  const picker = walk(row()).find((n) => n.tagName === 'select');
+  const rowA = row().textContent;
+  picker.value = JSON.stringify(['prof-mixed', 'model-b']);
+  picker.dispatch('change');
+  const rowB = row().textContent;
+  const filteredModels = ['无效 > 20%', '浪费 > 50%', 'TTFT P95'].map((label) => {
+    walk(ovRoot).find((n) => n.tagName === 'button' && n.textContent.startsWith(label)).dispatch('click');
+    return walk(row()).find((n) => (n.className || '').includes('home-slice')).textContent;
+  });
   const emptySuiteSlice = vm.runInContext('profileSuiteSlice', ctx)(profileRow, 'sw', 'model-b');
 
   mode = 'profile';
@@ -3848,21 +3762,14 @@ ctx.api = async () => mode === 'overview' ? { jobs: [], runs: [], profiles: [pro
   modelBChip.dispatch('click');
   const profBanner = walk(profRoot).find((n) => n.className === 'profile-banner').textContent;
   const profRadars = walk(profRoot).filter((n) => (n.className || '').split(' ').includes('radar-card')).map((n) => n.textContent);
-  console.log(JSON.stringify({ ovAll, ovInv, ovWaste, ovTtft, emptySuiteSlice, profBanner, profRadars }));
+  console.log(JSON.stringify({ rowA, rowB, filteredModels, emptySuiteSlice, profBanner, profRadars }));
 })();
 """)
-        self.assertEqual([g["model"] for g in result["ovAll"]], ["model-a", "model-b"])
-        row_a = result["ovAll"][0]["rows"][0]
-        row_b = result["ovAll"][1]["rows"][0]
-        self.assertIn("50%", row_a)
-        self.assertIn("$8.00", row_a)
-        self.assertNotIn("50%", row_b)
-        self.assertNotIn("$8.00", row_b)
-        self.assertNotIn("44.0 tok/s", row_b)
-        self.assertIn("暂无结果", row_b)
-        self.assertEqual([g["model"] for g in result["ovInv"]], ["model-a"])
-        self.assertEqual([g["model"] for g in result["ovWaste"]], ["model-a"])
-        self.assertEqual([g["model"] for g in result["ovTtft"]], ["model-a"])
+        self.assertIn("50%", result["rowA"])
+        self.assertNotIn("50%", result["rowB"])
+        self.assertIn("暂无评测结果", result["rowB"])
+        for model in result["filteredModels"]:
+            self.assertIn("model-a", model)
         self.assertIsNone(result["emptySuiteSlice"])
         self.assertNotIn("50%", result["profBanner"])
         self.assertNotIn("$8.00", result["profBanner"])
@@ -4002,7 +3909,7 @@ ctx.api = async () => profile;
         self.assertFalse(result["roHasActionButtons"])
         self.assertTrue(result["roHint"])
 
-    def test_overview_uses_aligned_suite_grid_without_horizontal_table_and_drills_into_suite(self):
+    def test_overview_queue_opens_selected_suite_or_profile(self):
         result = self._run_js("""
 const walk = (n, acc = []) => { acc.push(n); for (const c of n.children || []) walk(c, acc); return acc; };
 const mkSuite = (id, name, pass, valid) => ({
@@ -4047,42 +3954,22 @@ const payload = {
 ctx.api = async () => payload;
 (async () => {
   const root = await vm.runInContext('renderOverview', ctx)();
-  showDiagnostics(root);
-  const group = walk(root).find((n) => n.className === 'ov-model-group');
-  const hasTableScroll = walk(group).some((n) => (n.className || '').split(' ').includes('table-scroll'));
-  const hasTable = walk(group).some((n) => n.tagName === 'table');
-  const rows = walk(group).filter((n) => (n.className || '').split(' ').includes('ov-row'));
-  const rowSuites = rows.map((r) => {
-    const grid = walk(r).find((n) => n.className === 'ov-suites');
-    const tiles = walk(grid).filter((n) => (n.className || '').split(' ').includes('ov-suite'));
-    return {
-      cols: grid.attrs['data-cols'],
-      count: tiles.length,
-      emptyCount: tiles.filter((t) => (t.className || '').split(' ').includes('empty')).length,
-      names: tiles.map((t) => walk(t).find((n) => n.className === 'ov-suite-name').textContent),
-    };
-  });
+  const rows = walk(root).filter((n) => n.className === 'home-lane-row');
+  const scores = rows.map((r) => walk(r).filter((n) => n.className === 'home-result'));
   const st = vm.runInContext('state', ctx);
-  const thirdTile = walk(rows[0]).filter((n) => (n.className || '').split(' ').includes('ov-suite'))[2];
+  const thirdTile = scores[0][2];
   thirdTile.dispatch('click');
   const afterTile = { hash: ctx.location.hash, suite: st.profileSuite, model: st.profileModel };
-  rows[1].dispatch('click');
+  walk(rows[1]).find((n) => n.className === 'home-action').dispatch('click');
   const afterRow = { hash: ctx.location.hash, suite: st.profileSuite, model: st.profileModel };
-  console.log(JSON.stringify({ hasTableScroll, hasTable, rowSuites, afterTile, afterRow }));
+  console.log(JSON.stringify({ counts: scores.map((s) => s.length), afterTile, afterRow }));
 })();
 """)
-        self.assertFalse(result["hasTableScroll"])
-        self.assertFalse(result["hasTable"])
-        self.assertEqual(result["rowSuites"][0]["cols"], "6")
-        self.assertEqual(result["rowSuites"][0]["count"], 6)
-        self.assertEqual(result["rowSuites"][0]["emptyCount"], 0)
-        self.assertEqual(result["rowSuites"][1]["count"], 6)
-        self.assertEqual(result["rowSuites"][1]["emptyCount"], 4)
-        self.assertEqual(result["rowSuites"][0]["names"], result["rowSuites"][1]["names"])
+        self.assertEqual(result["counts"], [6, 2])
         self.assertEqual(result["afterTile"], {"hash": "#/profile/p-full", "suite": "wb", "model": "glm-5.1"})
         self.assertEqual(result["afterRow"], {"hash": "#/profile/p-partial", "suite": "all", "model": "glm-5.1"})
 
-    def test_purpose_driven_metrics_explain_takeaways_and_drill_directly_into_actions(self):
+    def test_profile_metrics_omit_diagnostic_advice(self):
         result = self._run_js("""
 const walk = (n, acc = []) => { acc.push(n); for (const c of n.children || []) walk(c, acc); return acc; };
 const textOf = (n) => {
@@ -4104,33 +3991,11 @@ const badSummary = {
     { name: 'bash', calls: 30, errors: 9, error_rate: 0.3, usage_errors: 0, command_exit_errors: 9 },
   ],
 };
-const okSummary = {
-  counts: { pass: 12, partial: 0, fail: 0, timeout: 0, invalid: 0, running: 0 },
-  trials: 12, valid: 12, first_valid: 12, one_shot_pass_rate: 1.0,
-  cost_per_pass: 0.35, cost_per_task: 0.35, non_pass_cost_share: 0.05,
-  turns_per_pass_p50: 5, turns_per_pass_p95: 9, cache_hit_rate: 0.92,
-  initial_input_tokens_mean: 11000, tps: 60.0, ttft_p50_ms: 800, ttft_p95_ms: 1900,
-  request_service_error_rate: 0.0, provider_invalid_trials: 0,
-};
-const jobsPayload = {
-  can_run: true, jobs: [], runs: [],
-  profiles: [
-    {
-      id: 'p-bad', name: 'bad-prof', status: 'finished', last_run_at: '2026-12-07T09:00:00Z',
-      profile_version_label: 'v0.17.0', models: ['glm-5.1'], features: [], items: [],
-      summary: badSummary, by_model: [{ model: 'glm-5.1', summary: badSummary }],
-      by_suite: [{ suite: 'tb', suite_name: 'Terminal-Bench', summary: badSummary, by_model: [{ model: 'glm-5.1', summary: badSummary }] }],
-    },
-    {
-      id: 'p-ok', name: 'ok-prof', status: 'finished', last_run_at: '2026-12-07T08:00:00Z',
-      profile_version_label: 'v0.16.0', models: ['glm-5.1'], features: [], items: [],
-      summary: okSummary, by_model: [{ model: 'glm-5.1', summary: okSummary }],
-      by_suite: [{ suite: 'tb', suite_name: 'Terminal-Bench', summary: okSummary, by_model: [{ model: 'glm-5.1', summary: okSummary }] }],
-    },
-  ],
-};
 const profilePayload = {
-  ...jobsPayload.profiles[0],
+  id: 'p-bad', name: 'bad-prof', status: 'finished', last_run_at: '2026-12-07T09:00:00Z',
+  profile_version_label: 'v0.17.0', models: ['glm-5.1'], features: [], items: [],
+  summary: badSummary, by_model: [{ model: 'glm-5.1', summary: badSummary }],
+  by_suite: [{ suite: 'tb', suite_name: 'Terminal-Bench', summary: badSummary, by_model: [{ model: 'glm-5.1', summary: badSummary }] }],
   can_run: true, authoritative: {}, auto_rerun_invalid: true,
   tasks: [
     { suite: 'tb', suite_name: 'Terminal-Bench', model: 'glm-5.1', task: 't-inv', first_status: 'invalid', status: 'invalid', attempts: [] },
@@ -4138,32 +4003,8 @@ const profilePayload = {
     { suite: 'tb', suite_name: 'Terminal-Bench', model: 'glm-5.1', task: 't-fail', first_status: 'fail', status: 'fail', attempts: [] },
   ],
 };
-ctx.api = async (url) => (String(url).startsWith('/api/profile') ? profilePayload : jobsPayload);
+ctx.api = async () => profilePayload;
 (async () => {
-  const ov = await vm.runInContext('renderOverview', ctx)();
-  showDiagnostics(ov);
-  const rows = walk(ov).filter((n) => (n.className || '').split(' ').includes('ov-row'));
-  const badRow = rows.find((r) => textOf(r).includes('bad-prof'));
-  const okRow = rows.find((r) => textOf(r).includes('ok-prof'));
-  const badMetrics = walk(badRow).filter((n) => (n.className || '').split(' ').includes('ov-metric'));
-  const badCta = walk(badRow).find((n) => (n.className || '').split(' ').includes('ov-next-cta'));
-  const okCta = walk(okRow).find((n) => (n.className || '').split(' ').includes('ov-next-cta'));
-  const badSuiteHint = walk(badRow).find((n) => (n.className || '').split(' ').includes('ov-suite-hint')).textContent;
-  const okSuiteHint = walk(okRow).find((n) => (n.className || '').split(' ').includes('ov-suite-hint')).textContent;
-
-  const st = vm.runInContext('state', ctx);
-  badMetrics[1].dispatch('click');
-  const afterCostClick = { filter: st.taskFilter, sort: st.taskSort, expanded: st.profileExpanded, hash: ctx.location.hash };
-  badCta.dispatch('click');
-  const afterCtaClick = { filter: st.taskFilter, sort: st.taskSort, expanded: st.profileExpanded, hash: ctx.location.hash };
-  okRow.dispatch('click');
-  const afterNormalClick = { filter: st.taskFilter, sort: st.taskSort, expanded: st.profileExpanded, hash: ctx.location.hash };
-
-  st.profileSuite = 'all';
-  st.profileModel = 'all';
-  st.taskFilter = 'all';
-  st.taskSort = 'default';
-  st.profileExpanded = false;
   const prof = await vm.runInContext('renderProfile', ctx)('p-bad');
   const profText = textOf(prof);
   const ribbonKpis = walk(prof).filter((n) => (n.className || '').split(' ').includes('ribbon-kpi')).map((n) => textOf(n));
@@ -4173,14 +4014,6 @@ ctx.api = async (url) => (String(url).startsWith('/api/profile') ? profilePayloa
   const hotspotAdvices = walk(prof).filter((n) => (n.className || '').split(' ').includes('hotspot-advice'));
 
   console.log(JSON.stringify({
-    badMetricsText: badMetrics.map((m) => textOf(m)),
-    badCtaText: badCta.textContent,
-    okCtaText: okCta.textContent,
-    badSuiteHint,
-    okSuiteHint,
-    afterCostClick,
-    afterCtaClick,
-    afterNormalClick,
     profText,
     ribbonKpis,
     guidesCount: guides.length,
@@ -4190,26 +4023,6 @@ ctx.api = async (url) => (String(url).startsWith('/api/profile') ? profilePayloa
   }));
 })();
 """)
-        self.assertIn("服务商污染", result["badMetricsText"][0])
-        self.assertIn("超时烧钱大头", result["badMetricsText"][1])
-        self.assertIn("edit_file 误用 7次", result["badMetricsText"][2])
-        self.assertIn("服务商波动污染", result["badMetricsText"][3])
-        self.assertIn("无效题", result["badCtaText"])
-        self.assertIn("状态健康", result["okCtaText"])
-        self.assertIn("先重跑", result["badSuiteHint"])
-        self.assertIn("全通过", result["okSuiteHint"])
-        self.assertEqual(
-            result["afterCostClick"],
-            {"filter": "timeout", "sort": "tokens-desc", "expanded": False, "hash": "#/profile/p-bad/jobs"},
-        )
-        self.assertEqual(
-            result["afterCtaClick"],
-            {"filter": "invalid", "sort": "default", "expanded": False, "hash": "#/profile/p-bad/jobs"},
-        )
-        self.assertEqual(
-            result["afterNormalClick"],
-            {"filter": "all", "sort": "default", "expanded": False, "hash": "#/profile/p-ok"},
-        )
         self.assertEqual(result["guidesCount"], 0)
         self.assertEqual(result["radarCount"], 0)
         self.assertEqual(result["suiteTakeawayCount"], 0)
@@ -4311,21 +4124,18 @@ const score = {
   failure_causes: { 'limit:max_turns': 4, 'environment:gpu_runtime': 2, 'provider:remote_compaction': 1, 'verifier:timeout': 2 },
 };
 const panel = vm.runInContext('failureBreakdownPanel', ctx)(score, '当前任务');
-const top = vm.runInContext('topInvalidCause', ctx)(score);
 const text = walk(panel).map((n) => n.textContent || '').join(' ');
 console.log(JSON.stringify({
   b1: b1.textContent,
   b2: b2.textContent,
   b3: b3.textContent,
-  top,
   panelText: text,
 }));
 """)
         self.assertEqual(result["b1"], "达到最大轮数")
         self.assertEqual(result["b2"], "失败 · 超输出上限")
         self.assertEqual(result["b3"], "无效")
-        self.assertEqual(result["top"][0], "GPU 运行时不可用")
-        self.assertEqual(result["top"][1], 2)
+        self.assertIn("GPU 运行时不可用", result["panelText"])
         self.assertIn("达到最大轮数", result["panelText"])
         self.assertIn("确定性", result["panelText"])
         self.assertIn("瞬态", result["panelText"])

@@ -108,10 +108,8 @@ def _queue_profile(profile):
     return card
 
 
-def _overview_profile(profile, diagnostics):
+def _overview_profile(profile):
     def score(summary):
-        if diagnostics:
-            return {k: v for k, v in summary.items() if k not in INTERNAL_SUMMARY_FIELDS}
         return _fields(summary, "trials", "counts", "valid", "first_valid", "first_passed", "first_pass_rate",
                        "one_shot_pass_rate", "mean_reward", "cost_per_pass", "cost_per_task", "non_pass_cost_share",
                        "ttft_p95_ms")
@@ -121,7 +119,7 @@ def _overview_profile(profile, diagnostics):
                 "by_model": [{"model": m["model"], "summary": score(m["summary"])} for m in group["by_model"]]}
 
     card = _queue_profile(profile)
-    card.update(_fields(profile, "progress", "last_run_at", "authoritative", "costs_by_schedule"))
+    card.update(_fields(profile, "progress", "last_run_at", "authoritative"))
     card.update(scores(profile))
     card["by_suite"] = [{**_fields(s, "suite", "suite_name"), **scores(s)} for s in profile["by_suite"]]
     for item, source in zip(card["items"], profile["items"]):
@@ -1290,7 +1288,7 @@ class Workbench:
 
     def jobs(self, scope="all", price=None, *, mode=None) -> Dict[str, Any]:
         """Every job, newest first; `scope` is a profile id or "all"."""
-        compact = mode in ("overview", "diagnostics")
+        compact = mode == "overview"
         schedule = prices.parse_schedule(price)
         self.library.maybe_sync()
         runs = self.runs()
@@ -1309,9 +1307,9 @@ class Workbench:
         profiles = []
         for record in records:
             card = self.profile_summary(record, views)
-            if mode != "overview":
+            if not compact:
                 card["costs_by_schedule"] = self._profile_costs_by_schedule(record, base_views, receipts, openrouter_models)
-            profiles.append(_overview_profile(card, mode == "diagnostics") if compact else card)
+            profiles.append(_overview_profile(card) if compact else card)
         pricing = {"schedule": schedule, "label": prices.SCHEDULE_LABELS[schedule], "schedules": list(prices.SCHEDULES)}
         if compact:
             return {**self._queue_controls(), "pricing": pricing, "view": mode, "profiles": profiles,
