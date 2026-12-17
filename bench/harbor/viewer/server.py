@@ -299,7 +299,10 @@ def make_handler(workbench: Workbench, public_url=None):
             elif path == "/api/run":
                 self.send_found(workbench.run(query.get("name"), worker_log=query.get("log") == "1"), "no such run")
             elif path == "/api/jobs":
-                self.send_json({**workbench.jobs(query.get("profile") or "all", price=query.get("price")), "can_run": self.authorized()})
+                view = query.get("view")
+                value = workbench.profile_queue() if view == "queue" else workbench.jobs(
+                    query.get("profile") or "all", price=query.get("price"), mode=view)
+                self.send_json({**value, "can_run": self.authorized()})
             elif path == "/api/job":
                 self.send_found(workbench.job(query.get("name", ""), price=query.get("price")), "no such job")
             elif path == "/api/triage":
