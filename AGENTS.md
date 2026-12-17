@@ -10,8 +10,12 @@
   resolved when a queued item launches. Do not copy it into queued items or
   their launch requests; copy only what must stay fixed once queued (the route,
   the features, the frozen bundle).
-- Keep the package pure Python 3.9+ stdlib only. Do not import from
+- The workbench runs on Python 3.12 with dependencies managed by uv (`uv sync`).
+  `bench/` outside `bench/harbor/fa/` stays standard library only and Python
+  3.9 compatible, because SSH Bench nodes run that package with their own
+  Python. Only `bench/harbor/fa/` imports the vendored AutoFA in
+  `third_party/autofa/` (see its `UPSTREAM.md`). Do not import from
   `metask-ai/metacodes` source trees; verify release-bundle contracts through
-  `bench/bench_cli_smoke.py` and the unit suites (`python3 bench/tests/run.py --jobs 4 -v`).
+  `bench/bench_cli_smoke.py` and the unit suites (`uv run python bench/tests/run.py --jobs 4 -v`).
 - Do not run paid or provider-backed benchmarks without explicit user
   authorization.

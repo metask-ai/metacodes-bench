@@ -1,8 +1,9 @@
 # Bench workbench
 
 `metacodes-bench` starts a background web service, opens it in the browser,
-and prints its URL. It is a Python package of its own (`bench/`, Python 3.9+,
-standard library only) and needs no metacodes checkout and no metacodes
+and prints its URL. It is a Python package of its own (`bench/`, Python 3.12
+managed with uv; the workbench uses only the standard library, `metacodes-bench fa`
+adds the vendored AutoFA) and needs no metacodes checkout and no metacodes
 binary of a particular build: what it evaluates is a metacodes Linux release
 bundle, published or built from a git revision of `source_repo`. Harbor 0.26
 and Docker are needed on the machine that executes trials. OpenSSL is also
@@ -11,9 +12,8 @@ Another machine can run the trials as a Bench node driven over SSH (see
 [Bench nodes](#bench-nodes)).
 
 ```sh
-python3 -m pip install "git+https://github.com/metask-ai/metacodes-bench.git"
-python3 -m pip install .                 # from a checkout (pip 21.3 or newer)
-python3 -m bench                         # the same command without installing
+uv sync && uv run metacodes-bench        # from a checkout, with `fa`
+python3 -m pip install "git+https://github.com/metask-ai/metacodes-bench.git"  # without `fa`
 ```
 
 The workbench keeps its state in `<state root>/bench`. The state root is
@@ -2811,8 +2811,15 @@ exit status, and supports cancellation without making paid requests.
 ## Code layout
 
 `bench/` is the installable package (root `pyproject.toml`, command
-`metacodes-bench`). It is a standalone pure-Python package with no source
-dependency on `metask-ai/metacodes`.
+`metacodes-bench`, dependencies locked in `uv.lock`). It has no source
+dependency on `metask-ai/metacodes`. `third_party/autofa/` vendors the AutoFA
+analysis core (`autofa`, `evalrdl_*`; upstream commit and local patches in its
+`UPSTREAM.md`) as a uv path dependency; only `bench/harbor/fa/` imports it.
+`metacodes-bench fa preflight --job J [--group G] [--task T]... [--limit N]`
+exports the selected trials from the evaluation database and runs AutoFA's
+rule-based cheating screen on them (`--input DIR` screens an exported Harbor job
+directory); it reports how many trials AutoFA parsed. `fa discover`, `fa detect`
+and `fa classify` are reserved for the analyses built on it.
 `bench/workbuddy/` pins the WorkBuddy-Bench fork, `bench/tests/run.py` runs the
 unit suites in parallel processes, and `bench/bench_cli_smoke.py` installs the
 package with pip into a temporary directory and drives it against the
