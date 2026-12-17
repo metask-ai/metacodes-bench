@@ -9,9 +9,9 @@ from unittest import mock
 
 import yaml
 
-from bench.harbor.bench import triage
+from bench.harbor.bench import data, fa_board, triage
 from bench.harbor.bench.runner import atomic_json
-from bench.harbor.fa import classify, cli, discover, runner
+from bench.harbor.fa import batch, classify, cli, discover, runner
 from bench.tests.posix_only import POSIX
 
 AUTOFA_RUN = Path(__file__).resolve().parent / "fixtures" / "autofa_run"
@@ -29,6 +29,86 @@ VIEW = triage.triage([{"name": "job", "rows": [
     run("wobbly", "fail", 1), run("wobbly", "pass", 2),
     run("hard", "fail", 1), run("solid", "pass", 1),
 ]}], "job")
+
+
+class FaBoardTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.wb = mock.Mock(can_launch=True)
+        self.wb.manager.config_path = self.root / "workbench.json"
+        self.wb._fa_dirs.return_value = [self.root / "fa"]
+        self.wb.fa_analyses.return_value = {"analyses": [{"id": "old", "job": "pi"}]}
+        self.wb.fa_analysis.return_value = {"classifications": [{"trial": "t__1", "code": "OWN-IF"}], "detectors": []}
+        self.records = [{"id": a, "harness": {"name": a},
+                         "items": [{"model": "m", "suite": "tb", "status": "finished", "run": a}]}
+                        for a in fa_board.AGENTS]
+        self.views = {a: {"name": a, "rows": [run("t", "fail", 1)]} for a in fa_board.AGENTS}
+        self.views["claude-code"]["rows"][0].update(status="invalid", cause="provider: 429")
+        self.views["codex"]["rows"].append(run("t", "invalid", 2))
+        self.views["metacodes"]["rows"][0].update(status="pass")
+        self.wb.profile_records.return_value = self.records
+        self.wb.result_records.return_value = {}
+        self.wb.library.stored_views.side_effect = lambda names: {a: (a, self.views[a]) for a in names}
+        self.wb.job_view.side_effect = lambda name, **_: self.views[name]
+        self.board = fa_board.Board(self.wb)
+
+    def test_preview_keeps_critical_step_or_tail_and_limits_output(self):
+        self.wb.trial.return_value = {"steps": [{"id": i, "source": "agent", "message": "a" * 800} for i in range(10)]}
+        preview = self.board.preview("job", "t__1", "3")["steps"]
+        self.assertEqual([step["id"] for step in preview], [2, 3, 4, 5])
+        self.assertEqual(len(preview[0]["text"]), 501)
+        self.assertEqual(self.board.preview("job", "t__1", None)["steps"][0]["id"], 6)
+
+    def test_nested_trial_export_is_read_by_autofa_at_the_job_root(self):
+        out = self.root / "input"
+        write_trial(out / "job" / data.NESTED_RUNS / "resumed", "t__1", 0, [])
+        with mock.patch.object(batch.export, "export_jobs", return_value=[{"trials": 1}]):
+            exported = batch.materialize(None, out, "job", [run("t", "fail", 1)])
+        self.assertEqual(cli.trial_dirs(exported["dir"]), [out / "job" / "t__1"])
+
+    def test_gate_and_review_do_not_mix_trials_with_the_same_name(self):
+        initial = self.board.matrix()
+        self.assertEqual([r["code"] for r in initial["trials"]], ["EXT-SF", "wait", "review", "OWN-IF", "pass"])
+        self.records[0]["items"][0]["status"] = "running"
+        with self.assertRaisesRegex(ValueError, "等待"):
+            self.board.start({"signature": initial["signature"]})
+        self.records[0]["items"][0]["status"] = "finished"
+        self.views["codex"]["rows"].append(run("new", "pass", 1))
+        self.assertIn("不一致", self.board.matrix()["blocked"])
+        self.views["codex"]["rows"].pop()
+        self.wb.trial.return_value = {"row": {"status": "fail"}}
+        review = {"job": "pi", "trial": "t__1", "code": "TOOL-MT"}
+        self.board.review(review)
+        self.assertEqual([r["code"] for r in self.board.matrix()["trials"]][1:4], ["wait", "review", "TOOL-MT"])
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            self.board.start({"signature": initial["signature"]})
+        self.board.review({**review, "code": None})
+        self.assertEqual(self.board.matrix()["signature"], initial["signature"])
+
+    @unittest.skipUnless(POSIX, "AutoFA 依赖 fcntl")
+    @mock.patch("bench.harbor.bench.fa_board.subprocess.Popen")
+    def test_batch_classifies_only_pending_and_scans_existing_labels_and_passes(self, popen):
+        popen.return_value.poll.return_value = None
+        request = {"signature": self.board.matrix()["signature"], "discover": True}
+        state = self.board.start(request)
+        with self.assertRaisesRegex(ValueError, "已有分析"):
+            self.board.start(request)
+        popen.assert_called_once()
+        plan = fa_board.read(self.root / "fa" / "batches" / state["id"] / "plan.json")
+        self.assertEqual(set(plan["jobs"]), {"codex", "pi", "metacodes"})
+        self.assertEqual(len(plan["jobs"]["codex"]), 1)
+        atomic_json(self.root / "analysis.json", {"autofa_run_dir": str(self.root)})
+        atomic_json(self.root / "detectors.json", [{"name": "pattern"}])
+        with mock.patch.object(batch, "classify_job", return_value=False) as classify_job, \
+                mock.patch.object(batch, "materialize"), \
+                mock.patch.object(discover, "run_discovery", return_value=self.root) as explore, \
+                mock.patch.object(discover, "run_detection") as detect:
+            self.assertEqual(batch.execute(None, self.root, plan, lambda stage: None), ["codex"])
+            classify_job.assert_called_once_with(None, self.root, "codex", plan["jobs"]["codex"])
+            explore.assert_called_once()
+            self.assertEqual(detect.call_count, 2)
 
 
 class FaRunnerTest(unittest.TestCase):

@@ -1849,6 +1849,31 @@ their summaries and choose results from the same suite for a task comparison.
 System settings (系统配置) contains the database, model providers and Metask login.
 Open 监控 in the rail to inspect an execution machine's load, network, mirrors, Docker and caches.
 
+### AutoFA
+
+Open **AutoFA** in the rail (`/autofa`). **分析记录** lists previous analyses,
+including jobs outside Profiles. Pick a suite and model and expand **选择 Profile**
+to choose the Claude Code, Codex, Pi and MetaCodes runs. The default for each
+agent is the profile covering the most tasks, newest on ties. The matrix uses
+the same per-task authoritative or latest results as Profiles. Differences pair
+attempts by task and attempt number. Missing, invalid and running attempts
+and environment failures do not count as wins or losses.
+
+The workbench checks explicit environment and provider outage causes locally.
+Select a trace to inspect evidence or adjust one of the 53 AutoFA codes.
+Manual decisions in `bench/fa/reviews.json` take precedence and can be undone.
+A missing diagnosis or invalid trace without agent activity may need review.
+
+Once all four profiles finish and the same task set is in the evaluation
+database, **开始分析** confirms the entire group regardless of display filters.
+Use a standard Linux or macOS workbench with `uv sync` and a signed-in Claude
+Code. Confirmation spends subscription quota on pending failures. Optional
+discovery uses Claude Code on one job, preferring mixed outcomes, then runs
+the resulting detectors locally on the remaining eligible jobs. This can also
+run after classification. The workbench saves results alongside CLI analyses
+and writes progress to `bench/fa/batch.json` and logs to
+`bench/fa/batches/<id>/worker.log`. Retrying skips completed diagnoses.
+
 ### Profiles
 
 A profile (评测配置) is what an evaluation tests: one frozen metacodes version

@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from bench.harbor import suites
 from bench.harbor.command import HARNESSES, harness_view
 from bench.harbor.suites import artificial_analysis, leaderboards
+from bench.harbor.bench import fa_board
 from bench.harbor.bench import builds, data, datasets, executors, monitor, prices, primary_scores, results, trace_analysis, triage
 from bench.harbor.bench.harness_versions import HarnessVersions
 from bench.harbor.bench.profiles import (
@@ -1033,6 +1034,7 @@ class Workbench:
             library = library_for(library.roots, manager)
         self.library = library
         self.manager = manager
+        self.fa_board = fa_board.Board(self)
         self.fa_dir = Path(fa_dir) if fa_dir is not None else None
         self.aa_sync = artificial_analysis.LeaderboardSync(manager.config_path.parent) if manager else None
         self.setups = SetupManager(manager.config_path) if manager else None

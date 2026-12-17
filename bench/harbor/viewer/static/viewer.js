@@ -863,7 +863,7 @@ function route() {
   if (parts[0] === 'profile' && parts[1] && parts[2] === 'jobs') return { view: 'profile-jobs', profile: parts[1] };
   if (parts[0] === 'profile' && parts[1]) return { view: 'profile', profile: parts[1] };
   if (parts[0] === 'job' && parts[1] && parts[2] === 'fa') return { view: 'fa', job: parts[1], id: parts[3] || null };
-  if (parts[0] === 'fa' && parts[1]) return { view: 'fa', job: null, id: parts[1] };
+  if (parts[0] === 'fa') return { view: 'fa', job: null, id: parts[1] || null };
   if (parts[0] === 'job' && parts[1] && parts[2]) return { view: 'trial', job: parts[1], trial: parts[2] };
   if (parts[0] === 'job' && parts[1]) return { view: 'job', job: parts[1] };
   if (parts[0] === 'leaderboard' && parts[1] === 'primary') return { view: 'primary-board' };
@@ -4398,6 +4398,7 @@ function faSummaryText(item) {
 }
 
 function faAnalysesTable(jobName, analyses) {
+  if (!analyses.length && !jobName) return h('div', { class: 'panel-body', text: '暂无分析记录，可从 AutoFA 页面开始分析。' });
   if (!analyses.length) {
     return h('div', { class: 'panel-body' },
       h('div', { class: 'fa-empty-hint' },
@@ -4838,7 +4839,7 @@ async function renderFailureAnalysis(jobName, analysisId) {
       ...(jobName ? [{ text: jobName, href: '#/job/' + encodeURIComponent(jobName) }] : []),
       { text: '失败分析' },
     ]);
-    const backBtn = jobName ? h('a', { class: 'button', href: '#/job/' + encodeURIComponent(jobName), text: '返回作业详情' }) : null;
+    const backBtn = jobName ? h('a', { class: 'button', href: '#/job/' + encodeURIComponent(jobName), text: '返回作业详情' }) : link('/autofa', '返回 AutoFA');
     return h('div', {}, panel('失败分析记录', `共 ${analyses.length} 条记录`, faAnalysesTable(jobName || '', analyses), backBtn));
   }
 
