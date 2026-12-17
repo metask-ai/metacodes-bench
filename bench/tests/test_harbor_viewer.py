@@ -759,6 +759,34 @@ class ServerTest(unittest.TestCase):
             with error:
                 return error.code, error.headers, error.read()
 
+    def test_primary_board_uses_pinned_tasks_and_keeps_standalone_samples_separate(self):
+        suite = "terminal-bench-4.1"
+        first = _job(self.root, "first", "m", 5)
+        for slot in "abc":
+            _trial(first, "one__" + slot, reward=1)
+        _trial(first, "two__a", exception="AgentTimeoutError")
+        _trial(first, "invalid__a", exception="RewardFileNotFoundError")
+        _trial(_job(self.root, "later", "m", 1), "one__a", reward=0)
+        _write(self.root / ".bench-profiles" / "p.json", {
+            "id": "p", "name": "Pinned", "status": "finished", "authoritative": {suite: {"m": "first"}},
+            "items": [{"suite": suite, "model": "m", "run": name, "status": "finished"}
+                      for name in ("first", "later")],
+        })
+        for name in ("solo", "live"):
+            job = _job(self.root, name, "m", 1, finished=name != "live")
+            _write(job / "config.json", {"datasets": [{"name": "terminal-bench/terminal-bench@4.1.0"}]})
+            _trial(job, "one__a", reward=1)
+        self.server.workbench.library.sync()
+        with patch.dict(os.environ, {"METACODES_BENCH_PRIMARY_RESULTS": ""}):
+            board = json.loads(self.get("/api/leaderboard/primary")[2])
+        self.assertTrue(board["live"])
+        self.assertEqual(board["variants"], [])
+        self.assertIsNone(board["local_index"])
+        solo, pinned = board["workbench"][suite]
+        self.assertEqual((solo["name"], solo["score"], solo["complete_tasks"]), ("solo", 1, 0))
+        self.assertEqual((pinned["profile"], pinned["model"], pinned["score"]), ("p", "m", 0.5))
+        self.assertEqual((pinned["tasks"], pinned["complete_tasks"]), (2, 1))
+
     def test_artificial_analysis_board_imports_complete_official_pages(self):
         endpoint = "/api/leaderboard/artificial-analysis"
         source = self.root / "coding-agents.json"
@@ -1883,6 +1911,21 @@ ctx.api = async () => profile;
         self.assertIn("继续剩余 1 道题", result["firstRowText"][0])
         self.assertEqual(result["firstRowText"][3], "10 / 12")
         self.assertEqual(result["firstRowButtons"], ["取消"])
+
+    def test_primary_board_displays_workbench_scores_without_import(self):
+        result = self._run_js("""
+ctx.api = async () => ({
+  suites: { 'terminal-bench-4.1': { expected_tasks: 66 } }, variants: [],
+  workbench: { 'terminal-bench-4.1': [{ name: 'sample', model: 'm', tasks: 2, complete_tasks: 1, score: 0.5 }] },
+});
+vm.runInContext('renderPrimaryBoard()', ctx).then((root) =>
+  console.log(JSON.stringify({ nav: root.children[0].textContent, text: root.textContent })));
+""")
+        self.assertEqual(result["nav"], "主力评测Bench 对照")
+        self.assertIn("sample", result["text"])
+        self.assertIn("50.0%", result["text"])
+        self.assertIn("2 / 66", result["text"])
+        self.assertNotIn("import-primary", result["text"])
 
     def test_leaderboard_and_profile_render_pricing_alignment_and_schedule_pills(self):
         result = self._run_js("""

@@ -24,6 +24,7 @@ from bench.harbor.bench.profiles import (
     ProfileManager,
     authoritative_map,
     current_runs,
+    default_name,
     forget_profile_run,
     item_request_tasks,
     item_runs,
@@ -908,6 +909,19 @@ def board_job(view, tasks):
             "cost_per_task": _mean([sum(c) / len(c) for c in costs.values()])}
 
 
+def _primary_row(groups, model, name, profile=None):
+    summaries = [group if isinstance(group, dict) else results.aggregate(group) for group in groups]
+    valid = [g for g in summaries if g["valid"]]
+    if not valid:
+        return None
+    return {"profile": profile, "name": name, "model": model, "tasks": len(valid),
+            "complete_tasks": sum(g["valid"] >= 3 for g in valid),
+            "score": _mean(g["reward_sum"] / g["valid"] for g in valid),
+            "cost_usd": _mean(g["cost_per_task"] for g in valid),
+            "total_tokens": _mean(g.get("tokens_per_task") for g in valid),
+            "agent_seconds": _mean(g["agent_seconds"] / g["trials"] for g in valid)}
+
+
 def group_summary(groups):
     if not any(isinstance(group, dict) for group in groups.values()):
         return data.summarize([{**row, "task": key} for key, group in groups.items() for row in group])
@@ -1281,19 +1295,58 @@ class Workbench:
                 views.append(view)
         return sorted(views, key=lambda view: view["started_at"] or "", reverse=True)
 
+    def _primary_workbench(self, suite_ids):
+        self.library.maybe_sync()
+        runs = self.result_records()
+        records = self.profile_records()
+        rows = {key: [] for key in suite_ids}
+        owned = set()
+        names = set()
+        for record in records:
+            for item in record["items"]:
+                jobs = item_runs(item)
+                owned.update(jobs)
+                if item["suite"] in rows or rows.keys() & item.get("shared_tasks", {}):
+                    names.update(jobs)
+        standalone = set(self.library.job_names()).union(n for n, r in runs.items() if r.get("worker_summary")) - owned
+        names.update(n for n in standalone if not runs.get(n, {}).get("suite") or runs[n]["suite"] in rows)
+        jobs = self.aggregate_views(names, runs)
+        live = any(j["running"] for j in jobs if j["name"] in owned or j.get("suite") in rows)
+        views = {j["name"]: j for j in jobs if not j["running"]}
+        for record in records:
+            latest, _ = latest_results(record, views)
+            grouped = {}
+            for (suite, model, _), (_, _, group) in latest.items():
+                if suite in rows:
+                    grouped.setdefault((suite, model), []).append(group)
+            for (suite, model), groups in grouped.items():
+                row = _primary_row(groups, model, record.get("name") or default_name(record), record["id"])
+                if row:
+                    rows[suite].append(row)
+        for name in sorted(standalone & views.keys()):
+            job = views[name]
+            if job.get("suite") not in rows:
+                continue
+            tasks = job["task_summaries"] if "task_summaries" in job else results.task_summaries(job["rows"])
+            row = _primary_row(tasks.values(), job.get("model"), name)
+            if row:
+                rows[job["suite"]].append(row)
+        for entries in rows.values():
+            entries.sort(key=lambda r: (-r["score"], -r["tasks"], r["name"], r["model"] or ""))
+        return rows, live
+
     def primary_board(self):
         path = os.environ.get("METACODES_BENCH_PRIMARY_RESULTS")
+        reports = []
         if path:
-            result = primary_scores.read_report(Path(path))
-            return {**result, "variants": [result]}
-        if self.manager:
+            reports = [primary_scores.read_report(Path(path))]
+        elif self.manager:
             directory = self.manager.config_path.parent / primary_scores.RESULTS_DIR
             reports = [json.loads(path.read_text(encoding="utf-8")) for path in directory.glob("*.json")]
-            if reports:
-                reports.sort(key=lambda r: (r["local_index"] is None, -(r["local_index"] or 0), r["variant"]))
-                return {**reports[0], "variants": reports}
-        empty = primary_scores.report({"variant": "尚未导入本地成绩", "suites": {}})
-        return {**empty, "variants": []}
+            reports.sort(key=lambda r: (r["local_index"] is None, -(r["local_index"] or 0), r["variant"]))
+        result = reports[0] if reports else primary_scores.report({"variant": "尚未导入本地成绩", "suites": {}})
+        rows, live = self._primary_workbench(result["suites"])
+        return {**result, "variants": reports, "workbench": rows, "live": live}
 
     def artificial_analysis_board(self):
         snapshot_path = os.environ.get("METACODES_BENCH_ARTIFICIAL_ANALYSIS_SNAPSHOT")

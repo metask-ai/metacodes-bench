@@ -26,7 +26,17 @@ release of the same version and the page's 登录 button runs its `login`.
 
 ### Primary coding benchmarks
 
-The leaderboard opens at `#/leaderboard/primary`. It reports FrontierCode-AA
+The leaderboard opens at `#/leaderboard/primary` and automatically shows
+finished workbench jobs. Each suite groups results by profile and model,
+using the authoritative job when pinned and otherwise the latest finished
+result for each task. Standalone jobs appear separately. The score averages
+valid attempts per task (agent timeouts count as zero), then weights covered
+tasks equally. The table shows coverage against the full suite and how many
+tasks have at least three valid attempts. Check coverage before comparing
+scores. The viewer refreshes on database changes when auto-refresh is on.
+
+Imported reports appear separately below the workbench scores. Only these
+reports calculate the complete index. They include FrontierCode-AA
 2.0 (132 tasks), Terminal-Bench 4.1 (66) and SWE-Atlas-QnA-AA (124) as the
 three equal-weight components of a local v2.1 Coding Agent Index.
 FrontierHarness Eval v1.1 (62 tasks) has its own score alongside that index.
