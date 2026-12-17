@@ -1273,23 +1273,6 @@ function overviewPanel(payload) {
   if (!loading && state.overviewFilter !== 'all' && !allModels.includes(state.overviewFilter)) {
     state.overviewFilter = 'all';
   }
-  const table = (heads, rows) => h('div', { class: 'table-scroll' }, h('table', {},
-    h('thead', {}, h('tr', {}, heads.map((head) => h('th', { text: head })))), h('tbody', {}, rows)));
-
-  const owned = new Set(profiles.flatMap((p) => p.items.flatMap(itemRuns)));
-  const localRuns = new Set(runs.map((r) => r.name));
-  const loose = jobs.filter((j) => !owned.has(j.name));
-  const receipts = runs.filter((r) => !owned.has(r.name) && !jobs.some((j) => j.name === r.name));
-  const legacyCount = loose.length + receipts.length;
-  const legacy = legacyCount ? h('details', { class: 'panel legacy-panel', open: true, 'data-key': 'overview-legacy' },
-    h('summary', {}, '独立评测记录', h('span', { class: 'muted', text: `${legacyCount} 条历史评测（未归属 Profile）` })),
-    table(['评测', '模型', '评测集', ''], [
-      ...loose.map((j) => h('tr', {}, h('td', {}, link((localRuns.has(j.name) ? '#/run/' : '#/job/') + encodeURIComponent(j.name), j.name)),
-        h('td', { text: j.model }), h('td', { text: j.suite_name || j.dataset }), h('td', {}, canRun && !j.running ?
-          h('button', { class: 'button sm', onclick: (e) => deleteJob(j, e.currentTarget) }, '删除') : null))),
-      ...receipts.map((r) => h('tr', {}, h('td', {}, link('#/run/' + encodeURIComponent(r.name), r.name)),
-        h('td', { text: r.model }), h('td', { text: r.suite_name }), h('td', { text: RUN_STATUS[r.status] || r.status }))),
-    ])) : null;
 
   return localView((redraw) => {
     const chosen = profiles.filter((p) => state.selected.has(p.id));
@@ -1381,7 +1364,7 @@ function overviewPanel(payload) {
       }, scheduleStatus, loading));
     }
     drawQueue();
-    return [schedPanel, concurrencyBar, indexBar, dock, queueWrap, legacy];
+    return [schedPanel, concurrencyBar, indexBar, dock, queueWrap];
   });
 }
 
