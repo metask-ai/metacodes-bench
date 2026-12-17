@@ -51,7 +51,7 @@ def results_dir(state_dir: Path, mode: str, job: str, *, group: Optional[str] = 
 
 
 def select_trials(job_view: Dict[str, Any], group: Optional[str], tasks: Sequence[str],
-                  limit: Optional[int]) -> Dict[str, List[str]]:
+                  limit: Optional[int], failed_only: bool = False) -> Dict[str, List[str]]:
     wanted = set(tasks)
     chosen_tasks: List[str] = []
     chosen_trials: List[str] = []
@@ -61,7 +61,8 @@ def select_trials(job_view: Dict[str, Any], group: Optional[str], tasks: Sequenc
         for task in entry["tasks"]:
             if wanted and task["task"] not in wanted:
                 continue
-            trials = [cell["trial"] for cell in task["cells"][0] if cell.get("trial")]
+            trials = [cell["trial"] for cell in task["cells"][0]
+                      if cell.get("trial") and not (failed_only and cell.get("status") == "pass")]
             if limit is not None:
                 trials = trials[:max(0, limit - len(chosen_trials))]
             if trials:
@@ -71,7 +72,7 @@ def select_trials(job_view: Dict[str, Any], group: Optional[str], tasks: Sequenc
 
 
 def export_trials(job: str, group: Optional[str], tasks: Sequence[str], limit: Optional[int], *,
-                  store, jobs_dir: Path, out: Path) -> Dict[str, Any]:
+                  store, jobs_dir: Path, out: Path, failed_only: bool = False) -> Dict[str, Any]:
     if group is not None and group not in GROUPS:
         raise ValueError(f"未知的分组：{group}（可选 {'、'.join(GROUPS)}）")
     workbench = open_local(store, jobs_dir)
@@ -81,7 +82,7 @@ def export_trials(job: str, group: Optional[str], tasks: Sequence[str], limit: O
         workbench.close()
     if view is None:
         raise ValueError(f"没有这个作业：{job}")
-    selection = select_trials(view, group, tasks, limit)
+    selection = select_trials(view, group, tasks, limit, failed_only)
     if not selection["trials"]:
         raise ValueError(f"{job} 中没有符合条件的 trial")
     with closing(Store(store)) as opened:

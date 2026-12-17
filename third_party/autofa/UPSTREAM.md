@@ -18,6 +18,10 @@ library pages and trace viewer), tests, docs, skills and examples.
 
 1. `src/evalrdl_readers/readers/dialects/atif.py`: add the `ATIF-v1.8` decoder to
    `ATIF_CANDIDATES`, so Harbor trajectories written as ATIF-v1.8 are parsed.
+2. `src/autofa/taxonomy/cli.py` (`_dataset_batches`): also read the dataset `lane`
+   column. Without it every row's lane is `""`, while Harbor runs that only have an
+   ATIF trajectory put their events in lane `trace`, so classification found no
+   trace events and stopped at `needs_evidence`.
 
 ## Dependencies
 
