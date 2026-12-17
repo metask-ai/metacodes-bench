@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bench.harbor.bench import data, results, trace_cards
-from bench.harbor.bench.workbench import Workbench, model_comparison
+from bench.harbor.bench.workbench import Workbench, board_job, model_comparison, profile_board_views
 from bench.harbor.viewer import server
 from bench.tests.posix_only import POSIX
 
@@ -644,7 +644,7 @@ class LeaderboardTest(unittest.TestCase):
         jobs = {job["name"]: job for job in Workbench(data.Library([self.root])).leaderboard(None)["boards"][0]["jobs"]}
         self.assertEqual(jobs["rewarded-crash"]["score"], 0.0)
 
-    def test_leaderboard_and_job_view_attach_profile_versions_and_keep_latest_per_profile(self):
+    def test_leaderboard_and_job_view_attach_profile_versions_and_merge_latest_results_per_profile(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
         for name, started, reward in (
@@ -682,7 +682,8 @@ class LeaderboardTest(unittest.TestCase):
         board = wb.leaderboard("terminal-bench-2.1")
         subset = board["boards"][1]
         ranked = [j for j in subset["jobs"] if j["ranked"]]
-        self.assertEqual([j["name"] for j in ranked], ["p1-new", "p2-run"])
+        self.assertEqual([j["name"] for j in ranked], ["p1-partial", "p2-run"])
+        self.assertEqual((ranked[0]["trials"], ranked[0]["tasks"], ranked[0]["score"]), (2, 2, 1.0))
         self.assertEqual([j["profile_name"] for j in ranked], ["v0.13.0-formal-gate", "v0.12.0-baseline"])
         self.assertEqual([j["profile_version"] for j in ranked], ["0.13.0", "0.12.0"])
         self.assertEqual(ranked[0]["profile_features"], ["formal-gate"])
@@ -694,6 +695,49 @@ class LeaderboardTest(unittest.TestCase):
         self.assertEqual(job_detail["profile_features"], ["formal-gate"])
         self.assertEqual(job_detail["submission_label"], "作业 2")
         self.assertFalse(job_detail["authoritative"])
+
+    def test_leaderboard_scores_a_profile_with_its_reruns_replacing_invalid_trials(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        main = _job(root, "main", "m", planned=72)
+        for n in range(1, 72, 2):
+            _trial(main, f"task{n}__aaa", reward=1.0)
+        for n in range(0, 72, 2):
+            _trial(main, f"task{n}__aaa", exception="VerifierTimeoutError")
+        rerun = _job(root, "rerun", "m", planned=36)
+        _write(rerun / "result.json", {"started_at": "2026-11-17T08:00:00Z", "finished_at": "2026-11-17T08:30:00Z",
+                                       "n_total_trials": 36})
+        for n in range(0, 72, 2):
+            _trial(rerun, f"task{n}__bbb", reward=1.0)
+        _write(root / ".bench-profiles" / "prof.json", {
+            "id": "prof", "name": "with-rerun", "status": "finished", "created_at": "2026-11-16T00:00:00Z",
+            "items": [{"suite": "terminal-bench-2.1", "model": "m", "status": "finished", "run": "rerun",
+                       "resumed_runs": ["main"], "attempts": 1, "tasks": [f"task{n}" for n in range(72)]}]})
+        wb = Workbench(data.Library([root]))
+        self.addCleanup(wb.close)
+        jobs = wb.leaderboard("terminal-bench-2.1")["boards"][0]["jobs"]
+        self.assertEqual([(j["name"], j["profile_name"], j["tasks"], j["trials"], j["score"]) for j in jobs],
+                         [("rerun", "with-rerun", 72, 72, 1.0)])
+
+    def test_a_board_entry_merges_summarized_reruns_with_their_cost(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        main = _job(root, "main", "m", planned=2)
+        _trial(main, "task0__aaa", reward=1.0)
+        _trial(main, "task0__bbb", exception="VerifierTimeoutError")
+        rerun = _job(root, "rerun", "m", planned=1)
+        _trial(rerun, "task0__ccc", reward=1.0)
+        views = []
+        for job in (main, rerun):
+            view = data.job_view(job)
+            views.append({**{k: v for k, v in view.items() if k != "rows"}, "suite": "terminal-bench-2.1",
+                          "task_summaries": results.task_summaries(view["rows"])})
+        record = {"id": "prof", "items": [{"suite": "terminal-bench-2.1", "model": "m", "status": "finished", "run": "rerun",
+                                           "resumed_runs": ["main"], "attempts": 2}]}
+        (view,) = profile_board_views(views, [record])
+        job = board_job(view, None)
+        self.assertEqual((job["name"], job["trials"], job["score"]), ("rerun", 2, 1.0))
+        self.assertEqual(job["cost_per_task"], 0.01)
 
     def test_leaderboard_prefers_authoritative_run_over_newer_runs(self):
         root = Path(tempfile.mkdtemp())

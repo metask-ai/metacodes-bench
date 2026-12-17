@@ -332,9 +332,11 @@ def _merge_task_summaries(prev, cur):
     merged["task_pass_sum"] = task_pass if valid else 0.0
     merged["task_pass_tasks"] = 1 if valid else 0
     cost_trials = merged.get("cost_trials") or 0
+    merged["finished_cost_mean"] = None
     if cost_trials and merged.get("cost_usd") is not None:
         merged["task_cost_sum"] = merged["cost_usd"] / cost_trials
         merged["task_cost_tasks"] = 1
+        merged["finished_cost_mean"] = merged["cost_usd"] / cost_trials
     token_trials = merged.get("token_trials") or 0
     if token_trials and merged.get("total_tokens") is not None:
         merged["task_token_sum"] = merged["total_tokens"] / token_trials
@@ -890,32 +892,25 @@ def _build_pillar_matrix(all_views, runs, schedule, openrouter_models, records, 
     }
 
 
-def shared_board_views(views, records):
+def profile_board_views(views, records):
     by_name = {view["name"]: view for view in views}
     projected = {(view.get("suite"), view["name"]): view for view in views}
     for record in records:
-        groups = {}
         for item in record.get("items", []):
-            groups.setdefault((item.get("submission"), item.get("model")), []).append(item)
-        for items in groups.values():
-            shared = {sid for item in items for sid in item.get("shared_tasks", {})}
-            if not shared:
-                continue
-            current = {name: by_name[name] for item in items for name in current_runs(item) if name in by_name}
-            latest, _ = latest_results({"items": items}, current)
-            for sid in shared:
-                scoped = {task: (job, rows) for (suite, _, task), (_, job, rows) in latest.items() if suite == sid}
-                if not scoped:
-                    continue
-                own = [name for name, view in current.items() if view.get("suite") == sid]
-                for name in own:
-                    projected.pop((sid, name), None)
-                name = own[-1] if own else next(iter(scoped.values()))[0]
-                view = {**current[name], **suites.label(sid)}
-                view.pop("rows", None)
-                view["task_summaries"] = {task: rows if isinstance(rows, dict) else results.aggregate(rows)
-                                          for task, (_, rows) in scoped.items()}
-                projected[sid, name] = view
+            for name in item_runs(item):
+                if name in by_name:
+                    projected.pop((by_name[name].get("suite"), name), None)
+        latest, _ = latest_results(record, by_name)
+        groups = {}
+        for (suite, model, task), (_, job, rows) in latest.items():
+            groups.setdefault((suite, model), {})[task] = (job, rows)
+        for (suite, _), scoped in groups.items():
+            name = max({job for job, _ in scoped.values()}, key=lambda job: (by_name[job].get("started_at") or "", job))
+            view = {**by_name[name], **suites.label(suite)}
+            view.pop("rows", None)
+            view["task_summaries"] = {task: rows if isinstance(rows, dict) else results.aggregate(rows)
+                                      for task, (_, rows) in scoped.items()}
+            projected[suite, name] = view
     return list(projected.values())
 
 
@@ -1428,7 +1423,7 @@ class Workbench:
         names = set(self.library.job_names()).union(n for n, r in runs.items() if r.get("worker_summary"))
         all_views = [view for view in self.aggregate_views(names, runs) if not view["running"]]
         records = [_board_profile(record) for record in self.profile_records()]
-        all_views = shared_board_views(all_views, records)
+        all_views = profile_board_views(all_views, records)
         run_counts: Dict[str, int] = {}
         for view in all_views:
             sid = view.get("suite")
