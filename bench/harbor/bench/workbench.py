@@ -1665,7 +1665,9 @@ class Workbench:
             for repriced in [_reprice_view(base, run, entry["id"], openrouter_models)]
         }
         by_id, by_job = _profile_lookup(self.profile_records())
-        view["fa_analyses"] = self.fa_analyses(name)["analyses"]
+        fa_list = self.fa_analyses(name)["analyses"]
+        if fa_list:
+            view["fa_analyses"] = fa_list
         return _attach_profile(view, by_id, by_job)
 
     def joined_job(self, names, price=None) -> Optional[Dict[str, Any]]:

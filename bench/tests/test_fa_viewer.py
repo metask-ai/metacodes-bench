@@ -104,9 +104,7 @@ class FaViewerApiTests(unittest.TestCase):
         httpd = server.make_server(workbench, "127.0.0.1", 0)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
-        self.addCleanup(httpd.server_close)
-        self.addCleanup(httpd.shutdown)
-        return httpd.server_address[1]
+        return httpd, httpd.server_address[1]
 
     def test_read_only_api_lists_and_reads_fixtures_and_blocks_traversal(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -148,59 +146,64 @@ class FaViewerApiTests(unittest.TestCase):
             except OSError:
                 symlink_entry = None
 
-            port = self._start_server(Workbench(data.Library([jobs_dir])))
+            wb = Workbench(data.Library([jobs_dir]))
+            httpd, port = self._start_server(wb)
+            try:
+                status, payload = _get_json(port, "/api/fa/analyses?job=tb2-demo")
+                self.assertEqual(status, 200)
+                self.assertEqual(payload["job"], "tb2-demo")
+                ids = [item["id"] for item in payload["analyses"]]
+                self.assertEqual(
+                    ids,
+                    [
+                        "classify-tb2-demo-20261217-061500",
+                        "discover-tb2-demo-20261217-055312",
+                    ],
+                )
+                self.assertEqual(payload["analyses"][0]["classification_count"], 5)
+                self.assertEqual(payload["analyses"][0]["detector_count"], 0)
+                self.assertEqual(payload["analyses"][1]["detector_count"], 2)
+                self.assertEqual(payload["analyses"][1]["classification_count"], 0)
 
-            status, payload = _get_json(port, "/api/fa/analyses?job=tb2-demo")
-            self.assertEqual(status, 200)
-            self.assertEqual(payload["job"], "tb2-demo")
-            ids = [item["id"] for item in payload["analyses"]]
-            self.assertEqual(
-                ids,
-                [
-                    "classify-tb2-demo-20261217-061500",
-                    "discover-tb2-demo-20261217-055312",
-                ],
-            )
-            self.assertEqual(payload["analyses"][0]["classification_count"], 5)
-            self.assertEqual(payload["analyses"][0]["detector_count"], 0)
-            self.assertEqual(payload["analyses"][1]["detector_count"], 2)
-            self.assertEqual(payload["analyses"][1]["classification_count"], 0)
+                status, empty_payload = _get_json(port, "/api/fa/analyses?job=no-such-job")
+                self.assertEqual(status, 200)
+                self.assertEqual(empty_payload["analyses"], [])
 
-            status, empty_payload = _get_json(port, "/api/fa/analyses?job=no-such-job")
-            self.assertEqual(status, 200)
-            self.assertEqual(empty_payload["analyses"], [])
+                status, discover = _get_json(port, "/api/fa/analysis?id=discover-tb2-demo-20261217-055312")
+                self.assertEqual(status, 200)
+                self.assertEqual(discover["analysis"]["mode"], "discover")
+                self.assertEqual(len(discover["detectors"]), 2)
+                self.assertEqual(discover["classifications"], [])
+                self.assertEqual(len(discover["taxonomy_zh"]), 53)
+                self.assertEqual(discover["detectors"][0]["rating"], "GOOD")
+                self.assertEqual(discover["detectors"][0]["judge"]["n_yes"], 3)
 
-            status, discover = _get_json(port, "/api/fa/analysis?id=discover-tb2-demo-20261217-055312")
-            self.assertEqual(status, 200)
-            self.assertEqual(discover["analysis"]["mode"], "discover")
-            self.assertEqual(len(discover["detectors"]), 2)
-            self.assertEqual(discover["classifications"], [])
-            self.assertEqual(len(discover["taxonomy_zh"]), 53)
-            self.assertEqual(discover["detectors"][0]["rating"], "GOOD")
-            self.assertEqual(discover["detectors"][0]["judge"]["n_yes"], 3)
+                status, classify = _get_json(port, "/api/fa/analysis?id=classify-tb2-demo-20261217-061500")
+                self.assertEqual(status, 200)
+                self.assertEqual(classify["analysis"]["mode"], "classify")
+                self.assertEqual(classify["detectors"], [])
+                self.assertEqual(len(classify["classifications"]), 5)
+                self.assertEqual(sum(1 for c in classify["classifications"] if c.get("abstained")), 1)
+                self.assertEqual(len(classify["taxonomy_zh"]), 53)
 
-            status, classify = _get_json(port, "/api/fa/analysis?id=classify-tb2-demo-20261217-061500")
-            self.assertEqual(status, 200)
-            self.assertEqual(classify["analysis"]["mode"], "classify")
-            self.assertEqual(classify["detectors"], [])
-            self.assertEqual(len(classify["classifications"]), 5)
-            self.assertEqual(sum(1 for c in classify["classifications"] if c.get("abstained")), 1)
-            self.assertEqual(len(classify["taxonomy_zh"]), 53)
-
-            bad_ids = [
-                "",
-                "..",
-                "../secret_analysis",
-                "discover-tb2-demo-20261217-055312/../secret_analysis",
-                str(outside_dir),
-                "nonexistent-id",
-            ]
-            if symlink_entry is not None:
-                bad_ids.append("symlink-escape")
-            for bad_id in bad_ids:
-                qs = urllib.parse.urlencode({"id": bad_id})
-                code, _ = _get_json(port, f"/api/fa/analysis?{qs}")
-                self.assertEqual(code, 404, bad_id)
+                bad_ids = [
+                    "",
+                    "..",
+                    "../secret_analysis",
+                    "discover-tb2-demo-20261217-055312/../secret_analysis",
+                    str(outside_dir),
+                    "nonexistent-id",
+                ]
+                if symlink_entry is not None:
+                    bad_ids.append("symlink-escape")
+                for bad_id in bad_ids:
+                    qs = urllib.parse.urlencode({"id": bad_id})
+                    code, _ = _get_json(port, f"/api/fa/analysis?{qs}")
+                    self.assertEqual(code, 404, bad_id)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                wb.close()
 
     def test_workbench_discovers_both_bench_fa_and_state_root_fa(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -222,18 +225,19 @@ class FaViewerApiTests(unittest.TestCase):
 
             manager = RunManager(jobs_dir, config)
             wb = Workbench(data.Library([jobs_dir]), manager)
-            self.addCleanup(wb.close)
-
-            listed = wb.fa_analyses("tb2-demo")
-            self.assertEqual(
-                {item["id"] for item in listed["analyses"]},
-                {
-                    "discover-tb2-demo-20261217-055312",
-                    "classify-tb2-demo-20261217-061500",
-                },
-            )
-            self.assertIsNotNone(wb.fa_analysis("discover-tb2-demo-20261217-055312"))
-            self.assertIsNotNone(wb.fa_analysis("classify-tb2-demo-20261217-061500"))
+            try:
+                listed = wb.fa_analyses("tb2-demo")
+                self.assertEqual(
+                    {item["id"] for item in listed["analyses"]},
+                    {
+                        "discover-tb2-demo-20261217-055312",
+                        "classify-tb2-demo-20261217-061500",
+                    },
+                )
+                self.assertIsNotNone(wb.fa_analysis("discover-tb2-demo-20261217-055312"))
+                self.assertIsNotNone(wb.fa_analysis("classify-tb2-demo-20261217-061500"))
+            finally:
+                wb.close()
 
     def test_missing_or_partial_result_files_degrade_gracefully(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -267,12 +271,14 @@ class FaViewerApiTests(unittest.TestCase):
             (partial / "detectors.json").write_text("{not-a-list}", encoding="utf-8")
 
             wb = Workbench(data.Library([jobs_dir]), fa_dir=fa_dir)
-            self.addCleanup(wb.close)
-            detail = wb.fa_analysis(partial.name)
-            self.assertIsNotNone(detail)
-            self.assertEqual(detail["detectors"], [])
-            self.assertEqual(len(detail["classifications"]), 1)
-            self.assertEqual(detail["classifications"][0]["code"], "OWN-SAT")
+            try:
+                detail = wb.fa_analysis(partial.name)
+                self.assertIsNotNone(detail)
+                self.assertEqual(detail["detectors"], [])
+                self.assertEqual(len(detail["classifications"]), 1)
+                self.assertEqual(detail["classifications"][0]["code"], "OWN-SAT")
+            finally:
+                wb.close()
 
 
 if __name__ == "__main__":
