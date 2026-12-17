@@ -816,6 +816,37 @@ class ServerTest(unittest.TestCase):
                 self.assertEqual(headers["X-Frame-Options"], "DENY")
                 self.assertTrue(body)
 
+    def test_profiles_queue_skips_results_and_overview_only_sends_display_fields(self):
+        wb = self.server.workbench
+        record = {"id": "p", "status": "running", "items": [
+            {"suite": "s", "model": "m", "status": "running", "run": "pilot", "tasks": ["task"]}]}
+        run = {"name": "pilot", "status": "running", "worker_summary": {"tasks": {"large": {}}}}
+        loose = {**run, "name": "standalone", "worker_summary": None}
+        with patch.object(wb, "profile_records", return_value=[record]), patch.object(wb, "runs", return_value=[run, loose]) as runs:
+            with patch.object(wb.library, "maybe_sync") as sync, patch.object(wb, "_openrouter_models") as prices:
+                queue = json.loads(self.get("/api/jobs?view=queue")[2])
+                self.assertEqual(queue["profiles"][0]["status"], "running")
+                self.assertNotIn("tasks", queue["profiles"][0]["items"][0])
+                runs.assert_not_called()
+                prices.assert_not_called()
+                sync.assert_not_called()
+            with patch.object(wb, "_profile_costs_by_schedule") as costs:
+                overview = json.loads(self.get("/api/jobs?view=overview")[2])
+                costs.assert_not_called()
+            self.assertEqual(overview["runs"], [{"name": "standalone", "status": "running"}])
+            self.assertTrue(overview["live"])
+            self.assertEqual(overview["jobs"], [])
+            card = overview["profiles"][0]
+            self.assertEqual(card["progress"], {"done": 1, "planned": 1})
+            self.assertEqual(card["items"][0]["task_count"], 1)
+            self.assertNotIn("tasks", card["items"][0])
+            self.assertEqual(card["by_suite"][0]["by_model"][0]["summary"]["valid"], 1)
+            full = json.loads(self.get("/api/jobs")[2])
+            self.assertEqual(full["runs"][0], run)
+            details = json.loads(self.get("/api/jobs?view=diagnostics")[2])
+            self.assertEqual(details["profiles"][0]["costs_by_schedule"], full["profiles"][0]["costs_by_schedule"])
+            self.assertNotIn("worker_summary", details["runs"][0])
+
     def test_api(self):
         status, _, body = self.get("/api/jobs")
         self.assertEqual(status, 200)
@@ -1353,7 +1384,7 @@ class FakeNode {{
 }}
 const nodes = {{ '#title': new FakeNode('h1'), '#crumbs': new FakeNode('div'), '#create-run': new FakeNode('button') }};
 const ctx = {{
-  Node: FakeNode,
+  Node: FakeNode, AbortController,
   URL: {{ createObjectURL: () => '', revokeObjectURL: () => {{}} }},
   Blob: class {{}},
   setTimeout, clearTimeout, setInterval: () => 0,
@@ -1410,6 +1441,40 @@ ctx.api = async (url) => url === '/api/workbench'
 """)
         self.assertIn("登录失败（退出码 2）", result["texts"])
         self.assertIn("error: unknown login/logout argument '--reauth'", result["texts"])
+
+    def test_profiles_show_queue_before_scores_and_request_diagnostics_on_demand(self):
+        result = self._run_js("""
+FakeNode.prototype.querySelector = () => null;
+for (const id of ['#app', '#connection', '#error', '#updated']) nodes[id] = new FakeNode('div');
+nodes['#connection'].lastChild = new FakeNode('span');
+const p = { id: 'agent-a', status: 'running', models: ['m'], items: [] };
+const calls = [];
+let finish;
+ctx.api = async (url) => {
+  calls.push(url);
+  if (url.endsWith('queue')) return { view: 'queue', profiles: [p] };
+  const payload = { view: url.split('=')[1], profiles: [{ ...p, progress: { done: 2, planned: 3 } }], jobs: [], runs: [] };
+  if (url.endsWith('overview')) await new Promise((resolve) => { finish = resolve; });
+  return payload;
+};
+(async () => {
+  const pending = vm.runInContext('render()', ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+  const preview = nodes['#app'].textContent;
+  finish();
+  await pending;
+  const scores = nodes['#app'].textContent;
+  showDiagnostics(nodes['#app']);
+  await new Promise((resolve) => setImmediate(resolve));
+  console.log(JSON.stringify({ calls, preview, scores, details: nodes['#app'].textContent }));
+})();
+""")
+        self.assertEqual(result["calls"], ["/api/jobs?view=queue", "/api/jobs?view=overview", "/api/jobs?view=diagnostics"])
+        self.assertIn("agent-a", result["preview"])
+        self.assertIn("运行中", result["preview"])
+        self.assertIn("正在汇总", result["preview"])
+        self.assertIn("2 / 3 trial", result["scores"])
+        self.assertIn("返回运行队列", result["details"])
 
     def test_create_run_stays_visible_during_overview_refresh(self):
         result = self._run_js("""

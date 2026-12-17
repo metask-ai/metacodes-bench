@@ -55,6 +55,48 @@ INTERNAL_SUMMARY_FIELDS = frozenset({
 })
 
 
+def _fields(value, *keys):
+    return {key: value[key] for key in keys if key in value}
+
+
+def _queue_profile(profile):
+    card = _fields(profile, "id", "name", "default_name", "status", "created_at", "profile_version_label", "features")
+    card["metacodes"] = bool(profile.get("metacodes"))
+    if profile.get("harness"):
+        card["harness"] = _fields(profile["harness"], "name", "version")
+    card["models"] = sorted({i["model"] for i in profile["items"] if i.get("model")})
+    card["last_run_at"] = max((i.get("started_at") or "" for i in profile["items"]), default="")
+    card["items"] = [_fields(i, "status", "pause_requested", "start_at") for i in profile["items"]]
+    return card
+
+
+def _overview_profile(profile, diagnostics):
+    def score(summary):
+        if diagnostics:
+            return {k: v for k, v in summary.items() if k not in INTERNAL_SUMMARY_FIELDS}
+        return _fields(summary, "trials", "counts", "valid", "first_valid", "first_passed", "first_pass_rate",
+                       "one_shot_pass_rate", "mean_reward", "cost_per_pass", "cost_per_task", "non_pass_cost_share",
+                       "ttft_p95_ms")
+
+    def scores(group):
+        return {"summary": score(group["summary"]),
+                "by_model": [{"model": m["model"], "summary": score(m["summary"])} for m in group["by_model"]]}
+
+    card = _queue_profile(profile)
+    card.update(_fields(profile, "progress", "last_run_at", "authoritative", "costs_by_schedule"))
+    card.update(scores(profile))
+    card["by_suite"] = [{**_fields(s, "suite", "suite_name"), **scores(s)} for s in profile["by_suite"]]
+    for item, source in zip(card["items"], profile["items"]):
+        item.update(_fields(source, "submission", "suite", "suite_name", "model", "run", "previous_runs",
+                            "resumed_runs", "attempts", "started_at", "authoritative"))
+        item["task_count"] = len(source.get("tasks") or [])
+        if "job" in source:
+            item["job"] = _fields(source["job"], "name", "planned", "started_at")
+        if "result_jobs" in source:
+            item["result_jobs"] = [_fields(job, "name", "planned", "started_at") for job in source["result_jobs"]]
+    return card
+
+
 def _mean(values):
     values = [v for v in values if v is not None]
     return sum(values) / len(values) if values else None
@@ -1159,20 +1201,29 @@ class Workbench:
         return value
 
     def _profile_costs_by_schedule(self, record, base_views, receipts, openrouter_models):
+        names = {name for item in record["items"] for name in item_runs(item) if name in base_views}
         out = {}
         for entry in prices.SCHEDULES:
             sid = entry["id"]
             repriced = {
-                name: _reprice_view(view, receipts.get(name), sid, openrouter_models)
-                for name, view in base_views.items()
+                name: _reprice_view(base_views[name], receipts.get(name), sid, openrouter_models) for name in names
             }
             latest, _ = latest_results(record, repriced)
             summary = group_summary({key: group for key, (_, _, group) in distinct_results(latest).items()})
             out[sid] = _schedule_summary_entry(sid, summary)
         return out
 
-    def jobs(self, scope="all", price=None) -> Dict[str, Any]:
+    def _queue_controls(self):
+        return {"concurrency_setting": self.concurrency_setting(), "schedule_status": self.schedule_status(),
+                "global_auto_rerun": bool(self.profiles and self.profiles.global_auto_rerun())}
+
+    def profile_queue(self):
+        return {"view": "queue", "profiles": [_queue_profile(public_profile(r)) for r in self.profile_records()],
+                **self._queue_controls()}
+
+    def jobs(self, scope="all", price=None, *, mode=None) -> Dict[str, Any]:
         """Every job, newest first; `scope` is a profile id or "all"."""
+        compact = mode in ("overview", "diagnostics")
         schedule = prices.parse_schedule(price)
         self.library.maybe_sync()
         runs = self.runs()
@@ -1182,15 +1233,25 @@ class Workbench:
         names = set(self.library.job_names()).union(n for n, r in receipts.items() if r.get("worker_summary"))
         base_jobs = self.aggregate_views(names, receipts)
         base_views = {view["name"]: view for view in base_jobs}
-        jobs = [_reprice_view(view, receipts.get(view["name"]), schedule, openrouter_models) for view in base_jobs]
+        records = self.profile_records()
+        owned = {name for record in records for item in record["items"] for name in item_runs(item)} if compact else None
+        jobs = [_reprice_view(view, receipts.get(view["name"]), schedule, openrouter_models)
+                if owned is None or view["name"] in owned else view for view in base_jobs]
         jobs.sort(key=lambda view: view["started_at"] or "", reverse=True)
         views = {view["name"]: view for view in jobs}
-        records = self.profile_records()
         profiles = []
         for record in records:
             card = self.profile_summary(record, views)
-            card["costs_by_schedule"] = self._profile_costs_by_schedule(record, base_views, receipts, openrouter_models)
-            profiles.append(card)
+            if mode != "overview":
+                card["costs_by_schedule"] = self._profile_costs_by_schedule(record, base_views, receipts, openrouter_models)
+            profiles.append(_overview_profile(card, mode == "diagnostics") if compact else card)
+        pricing = {"schedule": schedule, "label": prices.SCHEDULE_LABELS[schedule], "schedules": list(prices.SCHEDULES)}
+        if compact:
+            return {**self._queue_controls(), "pricing": pricing, "view": mode, "profiles": profiles,
+                    "live": any(j.get("running") for j in jobs) or any(r.get("status") in ACTIVE for r in runs),
+                    "jobs": [_fields(j, "name", "model", "suite_name", "dataset", "running", "result_owner")
+                             for j in jobs if j["name"] not in owned],
+                    "runs": [_fields(r, "name", "model", "suite_name", "status") for r in runs if r["name"] not in owned]}
         for view in jobs:
             view.pop("rows", None)
             view.pop("task_summaries", None)
@@ -1202,12 +1263,7 @@ class Workbench:
             shown = jobs
         storage = self.library.storage()
         return {"jobs": shown, "job_total": len(jobs), "scope": scope, "profiles": profiles, "runs": runs,
-                "concurrency_setting": self.concurrency_setting(),
-                "schedule_status": self.schedule_status(),
-                "global_auto_rerun": bool(self.profiles and self.profiles.global_auto_rerun()),
-                "summary": data.merge_summaries(j["summary"] for j in shown),
-                "pricing": {"schedule": schedule, "label": prices.SCHEDULE_LABELS[schedule],
-                            "schedules": list(prices.SCHEDULES)},
+                **self._queue_controls(), "pricing": pricing, "summary": data.merge_summaries(j["summary"] for j in shown),
                 "storage": {**storage,
                             "records_dir": str(self.manager.records) if self.manager else None,
                             "format": storage["database"]["format"]}}

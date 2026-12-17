@@ -61,7 +61,8 @@ const state = { auto: true, countdown: POLL_S, timer: null, busy: false, overvie
   jobFilter: 'all', jobSymptom: 'all', jobSearch: '', suite: null, comparisons: new Map(), sort: { key: 'task', dir: 1 }, selected: new Set(),
   suitePick: null, profileSuite: 'all', profileModel: 'all', taskFilter: 'all', taskSearch: '', taskSort: 'default',
   profileId: null, profileExpanded: false, profileToolsExpanded: false, selectedTaskKey: null, drawerClosed: false, pendingScroll: null,
-  overviewDetails: false, overviewFilter: 'all', overviewDiag: 'all', overviewSearch: '', overviewSort: 'recent', expandedGates: new Set(),
+  overviewDetails: false, loadingDiagnostics: false, overviewRequest: null,
+  overviewFilter: 'all', overviewDiag: 'all', overviewSearch: '', overviewSort: 'recent', expandedGates: new Set(),
   priceSchedule: 'openrouter', boardPriceSchedule: 'auto',
   boardModel: {}, boardExpanded: {}, boardSelected: {}, boardPareto: {},
   selfBoardSelection: new Map(),
@@ -796,8 +797,8 @@ function panel(title, sub, body, actions) {
 function link(href, text) { return h('a', { href, text }); }
 
 // ------------------------------------------------------------ data
-async function api(path, payload) {
-  const res = await fetch(path, { cache: 'no-store', ...(payload === undefined ? {} : {
+async function api(path, payload, signal) {
+  const res = await fetch(path, { signal, cache: 'no-store', ...(payload === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
   }) });
   const body = await res.json();
@@ -965,7 +966,13 @@ function consumePendingScroll(root, renderedHash) {
 }
 
 async function render() {
-  if (state.busy) return;
+  if (state.busy) {
+    if (state.overviewRequest) {
+      state.overviewDirty = true;
+      state.overviewRequest.abort();
+    }
+    return;
+  }
   state.busy = true;
   state.editing = false;
   state.poll = false;
@@ -980,7 +987,10 @@ async function render() {
     if (r.view === 'settings') node = await renderSettings(r.tab);
     else if (r.view === 'monitor') node = await renderMonitor(r.executor);
     else if (r.view === 'run') node = await renderRun(r.name);
-    else if (r.view === 'overview') node = await renderOverview();
+    else if (r.view === 'overview') {
+      state.overviewRequest = new AbortController();
+      node = await renderOverview(state.overviewRequest.signal);
+    }
     else if (r.view === 'profile') node = await renderProfile(r.profile);
     else if (r.view === 'profile-jobs') node = await renderProfileJobs(r.profile);
     else if (r.view === 'task') node = await renderProfileTask(r.profile, r.job, r.task, r.trial);
@@ -1020,8 +1030,14 @@ async function render() {
     setConnection(true);
     $('#updated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
   } catch (e) {
+    if (state.overviewRequest?.signal.aborted) return;
+    if (r.view === 'overview') {
+      for (const label of document.querySelectorAll('.queue-loading')) label.textContent = '汇总失败，请刷新重试';
+    }
     setConnection(false, '读取失败：' + e.message + '（保留上一次的数据）');
   } finally {
+    if (hash !== location.hash || !state.overviewDirty) state.loadingDiagnostics = false;
+    state.overviewRequest = null;
     state.busy = false;
     if (hash !== location.hash || (state.overviewDirty && r.view === 'overview')) render();
   }
@@ -1315,7 +1331,7 @@ function profileSuiteEntries(chosen) {
       if (!bySuite.has(item.suite)) bySuite.set(item.suite, { suiteName: item.suite_name || item.suite, byProfile: new Map() });
       const bucket = bySuite.get(item.suite).byProfile;
       if (!bucket.has(p.id)) bucket.set(p.id, []);
-      const tasksCount = item.result_jobs ? Math.ceil((job.planned || 0) / (item.attempts || 1)) : item.tasks?.length || job.planned || 0;
+      const tasksCount = item.result_jobs ? Math.ceil((job.planned || 0) / (item.attempts || 1)) : item.task_count || item.tasks?.length || job.planned || 0;
       bucket.get(p.id).push({
         run: job.name,
         model: item.model || '',
@@ -1444,7 +1460,7 @@ function profileStatusLabel(p, scheduleStatus) {
   return PROFILE_STATUS[p.status] || p.status || '未知';
 }
 
-function agentQueue(pairs, compare, redraw, toggleComparison, scheduleStatus) {
+function agentQueue(pairs, compare, redraw, toggleComparison, scheduleStatus, loading = false) {
   const agents = new Map();
   for (const pair of pairs) {
     const key = agentKey(pair.p);
@@ -1477,7 +1493,7 @@ function agentQueue(pairs, compare, redraw, toggleComparison, scheduleStatus) {
         options.map((x) => h('option', { value: sliceKey(x), selected: x === selected, text: label(x) })))
       : h('span', { class: 'home-slice mono', text: label(selected) });
     const identity = h('div', { class: 'home-identity' }, h('div', { class: 'home-name' },
-      h('input', { type: 'checkbox', checked: state.selected.has(p.id), 'aria-label': '对比 ' + profileName(p),
+      h('input', { type: 'checkbox', disabled: loading, checked: state.selected.has(p.id), 'aria-label': '对比 ' + profileName(p),
         onchange: (e) => toggleComparison(p.id, e.target.checked) }),
       h('button', { class: 'home-link', onclick: () => open('all'), text: name }),
       h('small', { class: 'muted', text: versions.size + ' 个版本' })), picker);
@@ -1504,7 +1520,8 @@ function agentQueue(pairs, compare, redraw, toggleComparison, scheduleStatus) {
         !active && running ? h('small', { class: 'muted', text: agentVersion(running.p) + ' 在队列中' }) : null,
         active && p.progress?.planned ? h('span', { class: 'mono', title: '当前版本所有模型的进度', text: progressText(p) }) : null,
         active && p.progress?.planned ? h('progress', { max: p.progress.planned, value: p.progress.done, 'aria-label': '当前版本已完成 trial' }) : null),
-      h('div', { class: 'home-scores' }, scores.length ? scores : h('span', { class: 'faint', text: '暂无评测结果' })),
+      h('div', { class: 'home-scores' }, scores.length ? scores : h('span', {
+        class: loading ? 'faint queue-loading' : 'faint', text: loading ? '正在汇总进度和成绩…' : '暂无评测结果' })),
       h('button', { class: 'home-action', onclick: () => open('all'), text: active ? '查看进度 →' : '查看档案 →' }));
     return { running: Boolean(running), selected, node };
   }).sort((a, b) => compare(a.selected, b.selected));
@@ -1515,19 +1532,39 @@ function agentQueue(pairs, compare, redraw, toggleComparison, scheduleStatus) {
   return h('div', { class: 'stack' }, lane('运行队列', rows.filter((r) => r.running)), lane('其余 Agent', rows.filter((r) => !r.running)));
 }
 
-async function renderOverview() {
+async function renderOverview(signal) {
   state.overviewDirty = false;
   navCurrent('overview');
   $('#title').textContent = 'Profiles';
   crumbs([]);
-  const { profiles, jobs, runs, can_run: canRun, pricing, concurrency_setting: concurrencySetting, global_auto_rerun: globalAutoRerun, schedule_status: scheduleStatus } = await api(withPrice('/api/jobs'));
-  state.live = profiles.some(profileActive) || jobs.some((j) => j.running) || runs.some((r) => ['queued', 'starting', 'running', 'cancelling'].includes(r.status));
+  const app = $('#app');
+  const diagnostics = state.overviewDetails || state.loadingDiagnostics;
+  if (!diagnostics && !app?.querySelector('.ov-matrix-wrap')) {
+    const queue = await api('/api/jobs?view=queue', undefined, signal);
+    if (queue.view !== 'queue') return overviewPanel(queue);
+    app.replaceChildren(overviewPanel(queue));
+    setConnection(true);
+  }
+  const view = diagnostics ? 'diagnostics' : 'overview';
+  const payload = await api(withPrice('/api/jobs?view=' + view), undefined, signal);
+  state.overviewDetails = diagnostics;
+  return overviewPanel(payload);
+}
+
+function overviewPanel(payload) {
+  const loading = payload.view === 'queue';
+  const { profiles, jobs = [], runs = [], can_run: canRun, pricing, concurrency_setting: concurrencySetting,
+    global_auto_rerun: globalAutoRerun, schedule_status: scheduleStatus } = payload;
+  state.live = payload.live || profiles.some(profileActive) || jobs.some((j) => j.running)
+    || runs.some((r) => ['queued', 'starting', 'running', 'cancelling'].includes(r.status));
   state.watchChanges = Boolean(scheduleStatus);
   $('#create-run').hidden = !canRun;
-  const knownIds = new Set(profiles.map((p) => p.id));
-  for (const id of [...state.selected]) if (!knownIds.has(id)) state.selected.delete(id);
+  if (!loading) {
+    const knownIds = new Set(profiles.map((p) => p.id));
+    for (const id of state.selected) if (!knownIds.has(id)) state.selected.delete(id);
+  }
   const allModels = [...new Set(profiles.flatMap((p) => p.models || []).filter(Boolean))];
-  if (state.overviewFilter !== 'all' && !allModels.includes(state.overviewFilter)) {
+  if (!loading && state.overviewFilter !== 'all' && !allModels.includes(state.overviewFilter)) {
     state.overviewFilter = 'all';
   }
   const table = (heads, rows) => h('div', { class: 'table-scroll' }, h('table', {},
@@ -1581,10 +1618,10 @@ async function renderOverview() {
       diagDefs.map(([key, label, count]) => h('button', { type: 'button', class: 'chip diag', 'aria-pressed': String(state.overviewDiag === key),
         onclick: () => { state.overviewDiag = state.overviewDiag === key ? 'all' : key; redraw(); } },
         label, ' ', h('span', { class: 'mono faint', text: String(count) })))) : null;
-    const search = h('input', { type: 'search', placeholder: !state.overviewDetails ? '搜索 Agent / 版本' : '搜索 Profile / 版本 / gate', value: state.overviewSearch, 'aria-label': '搜索 Profile',
+    const search = h('input', { type: 'search', disabled: loading, placeholder: !state.overviewDetails ? '搜索 Agent / 版本' : '搜索 Profile / 版本 / gate', value: state.overviewSearch, 'aria-label': '搜索 Profile',
       onfocus: () => { state.editing = true; }, onblur: () => { state.editing = false; },
       oninput: (e) => { state.overviewSearch = e.target.value; drawMatrix(); } });
-    const sortSelect = h('select', { 'aria-label': '排序方式', onchange: (e) => { state.overviewSort = e.target.value; drawMatrix(); } },
+    const sortSelect = h('select', { disabled: loading, 'aria-label': '排序方式', onchange: (e) => { state.overviewSort = e.target.value; drawMatrix(); } },
       [
         ['recent', '排序：最近运行'],
         ['rate', '排序：有效通过率'],
@@ -1595,8 +1632,22 @@ async function renderOverview() {
     const indexBar = profiles.length ? h('div', { class: 'index-bar' },
       h('div', { class: 'overview-filters' }, modelChips, diagChips ? h('span', { class: 'diag-sep', 'aria-hidden': 'true' }) : null, diagChips),
       h('div', { class: 'index-controls' }, search, sortSelect,
-        h('button', { type: 'button', class: 'button sm', 'aria-pressed': String(state.overviewDetails),
-          onclick: () => { state.overviewDetails = !state.overviewDetails; redraw(); } },
+        h('button', { type: 'button', class: 'button sm', disabled: loading, 'aria-pressed': String(state.overviewDetails),
+          onclick: async (event) => {
+            if (!state.overviewDetails && payload.view === 'overview') {
+              const button = event.currentTarget;
+              button.disabled = true;
+              button.textContent = '正在加载诊断…';
+              state.loadingDiagnostics = true;
+              await render();
+              button.disabled = false;
+              button.textContent = '诊断明细';
+            } else {
+              state.overviewDetails = !state.overviewDetails;
+              redraw();
+              if (state.overviewRequest) render();
+            }
+          } },
         state.overviewDetails ? '返回运行队列' : '诊断明细'))) : null;
     const legendStrip = profiles.length && state.overviewDetails ? outcomeLegendStrip(
       allModels.length > 1
@@ -1607,7 +1658,7 @@ async function renderOverview() {
     const concurrencyBar = concurrencySetting ? h('div', { class: 'concurrency-bar' }, h('span', { class: 'muted', text: '全局并发数' }),
       concurrencyControl(concurrencySetting, canRun, redraw),
       autoRerunControl(globalAutoRerun, canRun)) : null;
-    const dock = chosen.length >= 2 ? multiProfileCompareDock(chosen, redraw) : null;
+    const dock = !loading && chosen.length >= 2 ? multiProfileCompareDock(chosen, redraw) : null;
     const matrixWrap = h('div', { class: 'ov-matrix-wrap' });
 
     function drawMatrix() {
@@ -1629,6 +1680,10 @@ async function renderOverview() {
       const pairs = scopedPairs.filter(({ p, mk }) => matchesSearch(p) && overviewDiagMatch(p, mk, state.overviewDiag))
         .map(({ p, mk }) => ({ p, model: mk })).sort(compareRows);
 
+      if (loading && !pairs.length) {
+        matrixWrap.replaceChildren(h('div', { class: 'empty queue-loading', text: '正在读取评测记录…' }));
+        return;
+      }
       if (!pairs.length) {
         matrixWrap.replaceChildren(h('div', { class: 'panel' }, h('div', { class: 'empty' },
           profiles.length ? '没有符合条件的 Profile。' : '还没有 Profile。',
@@ -1641,7 +1696,7 @@ async function renderOverview() {
           if (checked) state.selected.add(id);
           else state.selected.delete(id);
           redraw();
-        }, scheduleStatus));
+        }, scheduleStatus, loading));
         return;
       }
       const groups = activeModelKeys.map((modelKey) => ({
@@ -7693,6 +7748,7 @@ function editing() { return Boolean(document.querySelector('.run-dialog[open]') 
 function tick() {
   const label = $('#countdown');
   if (document.hidden) return;
+  if (state.overviewRequest && !state.live) { label.textContent = '读取中'; return; }
   if (editing()) { label.textContent = '编辑中'; return; }
   if (!state.auto) { label.textContent = state.live ? '已暂停' : '无运行中'; return; }
   if (!state.live) {
