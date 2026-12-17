@@ -99,6 +99,16 @@ class AccountHTTPError(ValueError):
         super().__init__(f"Metask 账号请求失败（HTTP {status}），请检查登录状态")
 
 
+class AccountUnavailable(ValueError):
+    pass
+
+
+def is_transient_account_error(exc):
+    return isinstance(exc, AccountUnavailable) or (
+        isinstance(exc, AccountHTTPError) and (exc.status == 429 or exc.status >= 500)
+    )
+
+
 @contextlib.contextmanager
 def refresh_lock(state_dir):
     # Catalog reads and workers are separate processes. Serialize refreshes
@@ -206,7 +216,7 @@ class Account:
             exc.close()
             raise AccountHTTPError(exc.code) from None
         except (OSError, ValueError):
-            raise ValueError("无法读取 Metask 账号目录，请检查执行机器的网络和登录状态") from None
+            raise AccountUnavailable("无法读取 Metask 账号目录，请检查执行机器的网络和登录状态") from None
 
     def oauth_bearer(self, stale=None):
         if self.session:
@@ -346,16 +356,20 @@ class Account:
 
         def probe(key):
             try:
-                return self.model_directory(key)
-            except ValueError:
-                return None
+                return ("ok", self.model_directory(key))
+            except ValueError as exc:
+                return ("transient" if is_transient_account_error(exc) else "error", str(exc))
 
         available = 0
+        transient_failures = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            for key, directory in zip(keys, pool.map(probe, keys)):
-                if directory is None:
+            for key, (status, payload) in zip(keys, pool.map(probe, keys)):
+                if status != "ok":
+                    if status == "transient":
+                        transient_failures.append(payload)
                     warnings.append("一个账号模型组的目录暂时不可用，刷新后重试")
                     continue
+                directory = payload
                 available += 1
                 for item in directory:
                     model_id = "metask/" + item["id"]
@@ -366,6 +380,8 @@ class Account:
                         models[model_id] = choice
                         routes[model_id] = key["id"]
         if not models and not judge_models:
+            if transient_failures:
+                raise AccountUnavailable(transient_failures[0])
             raise ValueError("Metask 账号没有可读取的模型目录，请检查模型组和登录状态")
         default = "metask/" + str(login.get("selected_model") or "")
         if default not in models:
@@ -374,4 +390,5 @@ class Account:
         return {"models": list(models.values()), "judge_models": list(judge_models.values()), "routes": routes, "default_model": default,
                 "account_groups": groups,
                 "warnings": warnings, "account_summary": {"groups": len(keys), "available_groups": available, "models": len(models)},
+                "transient_failures": transient_failures,
                 "reasoning_effort": effort if effort in ("none", "low", "medium", "high", "xhigh", "max") else None}

@@ -196,6 +196,41 @@ def _combine_rows(prev_job, prev_rows, cur_job, cur_rows):
     return combined
 
 
+def _valid_only_summary(summary):
+    counts = summary.get("counts") or {}
+    valid = sum(counts.get(status, 0) for status in data.VALID)
+    if counts.get("invalid", 0) == 0 and counts.get("running", 0) == 0 and summary.get("trials") == valid:
+        return summary
+    invalid_details = summary.get("invalid_cause_details") or {}
+    failure_causes = {}
+    for code, count in (summary.get("failure_causes") or {}).items():
+        remaining = count - invalid_details.get(code, 0)
+        if remaining > 0:
+            failure_causes[code] = remaining
+    updated = {
+        **summary,
+        "trials": valid,
+        "valid": valid,
+        "counts": {status: (counts.get(status, 0) if status in data.VALID else 0) for status in data.STATUSES},
+        "invalid_causes": {},
+        "invalid_cause_details": {},
+        "failure_causes": failure_causes,
+        "retryable_invalid": 0,
+        "deterministic_invalid": 0,
+        "provider_invalid_trials": 0,
+        "first_invalid": 0,
+        "first_pending": 0,
+    }
+    tbs = summary.get("tokens_by_status")
+    if isinstance(tbs, dict):
+        updated["tokens_by_status"] = {
+            status: (dict(tbs[status]) if status in data.VALID and isinstance(tbs.get(status), dict)
+                     else results._empty_token_bucket())
+            for status in data.STATUSES
+        }
+    return updated
+
+
 def _merge_task_summaries(prev, cur):
     merged = data.merge_summaries([prev, cur])
     counts = merged["counts"]
@@ -279,11 +314,11 @@ def _merge_run(item, name, is_last, views, latest, history=None, pinned=None, su
                 prev_valid = prev_rows.get("valid", 0) if isinstance(prev_rows, dict) else sum(
                     1 for row in prev_rows if row.get("status") in data.VALID)
                 cur_trials = rows.get("trials", 0) if isinstance(rows, dict) else len(rows)
-                if prev_valid > 0 and cur_trials < target_attempts:
+                if prev_valid > 0 and cur_trials < target_attempts and prev_valid + cur_trials <= target_attempts:
                     if isinstance(prev_rows, list) and isinstance(rows, list):
                         merged_rows = _combine_rows(prev_name, prev_rows, view["name"], rows)
                     else:
-                        prev_sum = prev_rows if isinstance(prev_rows, dict) else results.aggregate(
+                        prev_sum = _valid_only_summary(prev_rows) if isinstance(prev_rows, dict) else results.aggregate(
                             [row for row in prev_rows if row.get("status") in data.VALID])
                         cur_sum = rows if isinstance(rows, dict) else results.aggregate(rows)
                         merged_rows = _merge_task_summaries(prev_sum, cur_sum)
@@ -333,7 +368,7 @@ def _item_job(item, views):
                     if valid_rows:
                         filtered[key] = (entry[0], entry[1], valid_rows)
                 elif isinstance(group, dict) and (group.get("valid") or 0) > 0:
-                    filtered[key] = entry
+                    filtered[key] = (entry[0], entry[1], _valid_only_summary(group))
         merged = filtered
     summary = group_summary({key: group for key, (_, _, group) in merged.items()})
     summary = {k: v for k, v in summary.items() if k not in INTERNAL_SUMMARY_FIELDS}

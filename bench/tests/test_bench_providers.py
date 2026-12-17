@@ -1008,6 +1008,65 @@ class ImportedProviderRunTest(unittest.TestCase):
         files = [p for p in job.rglob('*') if p.is_file()] + list(self.manager.records.iterdir())
         self.assertNotIn(b'shared-name-agent-test-key', b''.join(p.read_bytes() for p in files))
 
+    def test_queued_judge_ignores_internal_env_wiring_changes(self):
+        request = self.configure_imported_judge(judge='scorer/echo')
+        self.manager.providers.add({'id': 'scorer', 'base_url': f'http://127.0.0.1:{self.upstream.server_port}',
+                                    'api_key': KEY, 'models': ['echo']})
+        pinned = self.manager.launch(request, dry_run=True)['route']
+        legacy_pinned = json.loads(json.dumps(pinned))
+        legacy_pinned['judge']['env'] = {'api_key': 'JUDGE_API_KEY', 'ca_file': 'SSL_CERT_FILE'}
+        plan = self.manager.launch(request, dry_run=True, pinned=legacy_pinned)
+        self.assertEqual(plan['route']['judge']['model'], 'echo')
+        changed_model = json.loads(json.dumps(pinned))
+        changed_model['judge']['model'] = 'other'
+        with self.assertRaisesRegex(ValueError, '来源在排队后已变化'):
+            self.manager.launch(request, dry_run=True, pinned=changed_model)
+
+    def test_transient_metask_account_error_is_retryable_with_imported_providers(self):
+        from bench.harbor.bench import account
+        from bench.harbor.bench.runner import ExecutorUnreachable
+
+        metask_judge_request = self.configure_imported_judge('gaia2-cli', judge='metask/glm-5.3-flash')
+        state, gateway, _ = session_fixture(self.root)
+        self.addCleanup(gateway.server_close)
+        self.addCleanup(gateway.shutdown)
+        cfg = json.loads(self.manager.config_path.read_text())
+        cfg['account_state_dir'] = str(state)
+        atomic_json(self.manager.config_path, cfg)
+
+        with patch.object(account.Account, 'request', side_effect=account.AccountHTTPError(502)):
+            with self.assertRaises(ExecutorUnreachable):
+                self.manager.launch({**metask_judge_request, 'model': 'metask/glm-5.3-flash'}, dry_run=True)
+            with self.assertRaises(ExecutorUnreachable):
+                self.manager.launch({**metask_judge_request, 'model': 'local/echo'}, dry_run=True)
+
+        local_judge_request = self.configure_imported_judge('gaia2-cli', judge='local/echo', replace=True)
+        cfg = json.loads(self.manager.config_path.read_text())
+        cfg['account_state_dir'] = str(state)
+        atomic_json(self.manager.config_path, cfg)
+        with patch.object(account.Account, 'request', side_effect=account.AccountHTTPError(502)):
+            with self.assertRaises(ExecutorUnreachable):
+                self.manager.launch({**local_judge_request, 'model': 'metask/glm-5.3-flash'}, dry_run=True)
+            with self.assertRaisesRegex(ValueError, '请选择服务已配置的模型'):
+                self.manager.launch({**local_judge_request, 'model': 'local/nonexistent'}, dry_run=True)
+
+        self.manager.account_cache = None
+        partial = {
+            'models': [{'id': 'metask/other', 'label': 'other'}],
+            'judge_models': [{'id': 'metask/other', 'label': 'other'}],
+            'routes': {'metask/other': 'k1'},
+            'default_model': 'metask/other',
+            'account_groups': [],
+            'warnings': ['一个账号模型组的目录暂时不可用，刷新后重试'],
+            'account_summary': {'groups': 2, 'available_groups': 1, 'models': 1},
+            'transient_failures': ['Metask 账号请求失败（HTTP 503），请检查登录状态'],
+            'reasoning_effort': None,
+        }
+        with patch.object(account.Account, 'catalog', return_value=partial):
+            with self.assertRaises(ExecutorUnreachable):
+                self.manager.launch({**local_judge_request, 'model': 'metask/missing-group'}, dry_run=True)
+            self.assertIsNone(self.manager.account_cache)
+
 
 if __name__ == '__main__':
     unittest.main()

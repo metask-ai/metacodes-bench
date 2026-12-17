@@ -26,7 +26,7 @@ from bench.harbor.command import (ADVANCED_FEATURES, DEFAULT_EXECUTABLE, HARNESS
 from bench.harbor.profiling import harness_problem, route_problem
 from bench.harbor.store import config as store_config
 from bench.harbor.bench import builds, data, executors
-from bench.harbor.bench.account import Account
+from bench.harbor.bench.account import Account, is_transient_account_error
 from bench.harbor.bench.providers import KEY_ENV as PROVIDER_KEY_ENV, Providers, loopback, write_config
 from bench.workbuddy import WORKBUDDY_PINNED_COMMIT, harbor_receipt, installed_commit
 
@@ -348,7 +348,19 @@ def key_env_problems(key_env, model):
 
 
 class ExecutorUnreachable(ValueError):
-    """A launch refused only because the SSH executor did not answer."""
+    """A launch refused only because the SSH executor or account catalog did not answer."""
+
+
+def _route_judge_identity(judge):
+    if not isinstance(judge, dict):
+        return judge
+    return {k: v for k, v in judge.items() if k not in ("published_model", "env")}
+
+
+def _route_identity(route):
+    if not isinstance(route, dict) or "judge" not in route:
+        return route
+    return {**route, "judge": _route_judge_identity(route["judge"])}
 
 
 class RunManager:
@@ -429,8 +441,8 @@ class RunManager:
             if cached and cached[0] == identity and time.monotonic() - cached[1] < 60:
                 return cached[2]
             value = account.catalog()
-            # Fetching the account inventory can refresh OAuth on disk.
-            self.account_cache = (account.fingerprint(), time.monotonic(), value)
+            if not value.get("transient_failures"):
+                self.account_cache = (account.fingerprint(), time.monotonic(), value)
             return value
 
     def suite_context(self, cfg=None):
@@ -488,6 +500,7 @@ class RunManager:
         warnings, account_summary, account_groups = [], None, []
         judge_models = []
         imported = self.providers.models()
+        account_transient_error = None
         if mode == "metask":
             models, model = [], ""
             try:
@@ -497,7 +510,11 @@ class RunManager:
                 effort = account["reasoning_effort"]
                 warnings, account_summary = account["warnings"], account["account_summary"]
                 account_groups = account["account_groups"]
+                if account.get("transient_failures"):
+                    account_transient_error = account["transient_failures"][0]
             except ValueError as exc:
+                if is_transient_account_error(exc):
+                    account_transient_error = str(exc)
                 # Imported providers still run without an account login.
                 (warnings if imported else reasons).append(str(exc))
             key_env = "METASK_API_KEY"
@@ -575,6 +592,7 @@ class RunManager:
                 "reasoning_effort": effort,
                 "warnings": warnings, "account_summary": account_summary,
                 "account_groups": account_groups,
+                "account_transient_error": account_transient_error,
                 "providers": {"count": len({m["provider"] for m in imported}), "models": len(imported)},
                 "defaults": {"attempts": 4, "concurrency": DEFAULT_CONCURRENCY}, "runs": self.runs(),
                 "features": [{"id": name, "group": entry["group"], "label": entry["label"]}
@@ -790,14 +808,25 @@ class RunManager:
             raise ValueError("；".join(catalog["global_reasons"]) or "请选择已配置的执行机器")
         entry = next(s for s in catalog["suites"] if s["id"] == suite.id)
         problems = entry["executors"][state["name"]]["reasons"]
+        transient_account = catalog.get("account_transient_error")
         if problems:
-            raise (ExecutorUnreachable if state.get("unreachable") else ValueError)("；".join(problems))
+            only_transient_account = bool(transient_account) and all(
+                p == transient_account or p.startswith("评委模型 ") and "不在当前 Metask 账号的评委目录中" in p
+                for p in problems
+            )
+            raise (ExecutorUnreachable if state.get("unreachable") or only_transient_account else ValueError)(
+                "；".join(problems))
         if TEAMWORK in features and not (state["kind"] == "ssh" and state.get("teamwork_privileged")):
             raise ValueError("Teamwork 评测只能在开启了 teamwork_privileged 的 SSH 执行机器上运行：任务容器要放开 bubblewrap "
                              "需要的权限，接近 privileged 容器，只适合用完即弃、没有凭证的专用节点")
         model = request.get("model")
         chosen = next((m for m in catalog["models"] if m["id"] == model), None)
         if chosen is None:
+            if transient_account and (
+                (isinstance(model, str) and model.startswith("metask/"))
+                or (isinstance(pinned, dict) and pinned.get("source") == "metask")
+            ):
+                raise ExecutorUnreachable(transient_account)
             raise ValueError("请选择服务已配置的模型")
         # A model of a provider imported by URL and key: its own route.
         imported = chosen.get("provider") if chosen.get("source") == "provider" else None
@@ -806,12 +835,12 @@ class RunManager:
         cfg = settings(self.config_path)
         judge = suites.judge(suite, cfg, root=self.providers.root, imported_model=model if imported else None)
         if judge and (judge.get("provider") or pinned is None or "judge" in pinned):
-            route["judge"] = {k: v for k, v in judge.items() if k != "published_model"}
+            route["judge"] = _route_judge_identity(judge)
         if judge and judge.get("provider"):
             problem = ssh_loopback_problem(state["kind"], state["name"], judge["provider"], judge["upstream"])
             if problem:
                 raise ValueError(problem)
-        if pinned is not None and pinned != route:
+        if pinned is not None and _route_identity(pinned) != _route_identity(route):
             raise ValueError(f"模型 {model} 的来源在排队后已变化（导入的 Provider 被修改、删除或与配置重名），"
                              "本项不再运行；请重新运行")
         if imported:
@@ -895,9 +924,20 @@ class RunManager:
             executor = executors.find(cfg, state["name"])
             facts = self.executor_facts(executor)
             mode = "provider" if imported else catalog["authentication"]["kind"]
-            account_key_id = self.account_catalog(cfg)["routes"].get(model) if mode == "metask" else None
-            if mode == "metask" and account_key_id is None:
-                raise ValueError("账号模型目录已变化，请刷新后重试")
+            if mode == "metask":
+                try:
+                    account_doc = self.account_catalog(cfg)
+                except ValueError as exc:
+                    if is_transient_account_error(exc):
+                        raise ExecutorUnreachable(str(exc)) from None
+                    raise
+                account_key_id = account_doc["routes"].get(model)
+                if account_key_id is None:
+                    if account_doc.get("transient_failures"):
+                        raise ExecutorUnreachable(account_doc["transient_failures"][0])
+                    raise ValueError("账号模型目录已变化，请刷新后重试")
+            else:
+                account_key_id = None
             current_judge = suites.judge(suite, cfg, root=self.providers.root, imported_model=model if imported else None)
             if current_judge != judge:
                 raise ValueError("评委模型的来源在排队或启动期间已变化，请重新运行")

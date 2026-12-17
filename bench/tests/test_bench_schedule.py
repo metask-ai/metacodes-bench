@@ -569,10 +569,74 @@ class ProfileScheduleStateMachineTest(unittest.TestCase):
         done_item = self.pm.get(pid)["items"][0]
         wb_mod._merge_item_runs(done_item, profiles.current_runs(done_item), views, latest)
         t2_summary = latest[("terminal-bench-2.1", None, "t2")][2]
+        self.assertEqual(t2_summary["trials"], 2)
         self.assertEqual(t2_summary["valid"], 2)
         self.assertEqual(t2_summary["counts"]["pass"], 1)
         self.assertEqual(t2_summary["counts"]["fail"], 1)
+        self.assertEqual(t2_summary["counts"]["invalid"], 0)
         self.assertAlmostEqual(t2_summary["mean_reward"], 0.5)
+
+    def test_remote_worker_summary_resume_does_not_stack_over_target_attempts(self):
+        from bench.harbor.bench import results as res_mod, workbench as wb_mod
+
+        def make_summary(run_name, pass_n, fail_n, invalid_n):
+            job_dir = self.runs.jobs_dir / run_name
+            for i in range(pass_n):
+                _write_trial(job_dir, "t1", f"p{i}", reward=1.0)
+            for i in range(fail_n):
+                _write_trial(job_dir, "t1", f"f{i}", reward=0.0)
+            for i in range(invalid_n):
+                _write_trial(job_dir, "t1", f"x{i}", reward=None, exception="EnvironmentStartError")
+            return res_mod.aggregate(data.job_view(job_dir)["rows"])
+
+        item = {
+            "suite": "terminal-bench-2.1",
+            "status": "finished",
+            "attempts": 4,
+            "run": "r3",
+            "resumed_runs": ["r1", "r2"],
+            "request": {"attempts": 4},
+        }
+        views = {
+            "r1": {"name": "r1", "execution_status": "finished", "task_summaries": {"t1": make_summary("r1", 0, 3, 1)}},
+            "r2": {"name": "r2", "execution_status": "interrupted", "task_summaries": {"t1": make_summary("r2", 0, 3, 0)}},
+            "r3": {"name": "r3", "execution_status": "finished", "task_summaries": {"t1": make_summary("r3", 0, 1, 0)}},
+        }
+        latest = {}
+        wb_mod._merge_item_runs(item, ["r1", "r2", "r3"], views, latest)
+        merged = latest[("terminal-bench-2.1", None, "t1")][2]
+        self.assertEqual(merged["trials"], 4)
+        self.assertEqual(merged["valid"], 4)
+        self.assertEqual(merged["counts"], {"pass": 0, "partial": 0, "fail": 4, "timeout": 0, "invalid": 0, "running": 0})
+
+        for run_name, st in (("r1", "finished"), ("r2", "interrupted"), ("r3", "finished")):
+            _write_json(self.runs.records / f"{run_name}.json", {
+                "name": run_name,
+                "status": st,
+                "executor": "remote-box",
+                "result_owner": "remote-box",
+                "worker_summary": {"tasks": views[run_name]["task_summaries"]},
+            })
+        item_states = self.pm._merge_item_task_states(item)
+        self.assertEqual(item_states["t1"]["valid"], 4)
+        self.assertEqual(item_states["t1"]["trials"], 4)
+        self.assertEqual(item_states["t1"]["invalid"], 0)
+
+        active_item = {
+            "suite": "terminal-bench-2.1",
+            "status": "running",
+            "attempts": 4,
+            "run": "r_active",
+            "resumed_runs": ["r1"],
+            "request": {"attempts": 4, "tasks": ["t1"]},
+        }
+        active_views = {
+            "r1": {"name": "r1", "execution_status": "finished", "task_summaries": {"t1": make_summary("r1_active", 0, 3, 1)}},
+            "r_active": {"name": "r_active", "execution_status": "running", "task_summaries": {}},
+        }
+        job = wb_mod._item_job(active_item, active_views)
+        self.assertEqual(job["summary"]["counts"], {"pass": 0, "partial": 0, "fail": 3, "timeout": 0, "invalid": 0, "running": 0})
+        self.assertEqual(job["summary"]["trials"], 3)
 
     def test_pause_zero_progress_moves_run_to_previous_runs(self):
         pid = self._seed_profile(["t1", "t2"])

@@ -880,13 +880,14 @@ details[open]>.profile-settings-summary::after{content:"收起 ▴"}
 .home-section-head { justify-content:space-between; padding:16px 20px; background:var(--raised) }
 .home-section-head h2 { font-size:16px; margin:0 }
 .home-lane-row { display:grid; align-items:center; gap:20px; padding:18px 20px; border-top:1px solid var(--rule) }
-.home-identity { min-width:0; display:grid; justify-items:start; gap:8px }
+.home-identity { min-width:0; display:grid; grid-template-columns:minmax(0,1fr); justify-items:start; gap:8px }
 .home-name { gap:8px }
 .home-name input { margin:0 }
 .home-link,.home-action,.home-result { font:inherit; color:inherit; text-align:left; cursor:pointer }
 .home-link { padding:0; border:0; background:none; font-size:17px; font-weight:650 }
 .home-link:hover,.home-action:hover { text-decoration:underline }
-.home-identity select,.home-slice { max-width:100%; font-size:12px; overflow-wrap:anywhere; color:var(--muted) }
+.home-identity select,.home-slice { max-width:100%; min-width:0; font-size:12px; overflow-wrap:anywhere; color:var(--muted) }
+.home-identity select { width:100%; overflow:hidden; text-overflow:ellipsis }
 .home-slice { line-height:1.5 }
 .home-status { font-size:13px; color:var(--muted) }
 .home-status.acc { color:var(--positive) }
