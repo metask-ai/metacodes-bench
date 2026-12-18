@@ -2420,6 +2420,9 @@ function scheduleMeta(ss) {
     const extra = ss.schedule?.enabled && !ss.in_window && ss.next_resume_at
       ? `（当前忙时，下次闲时 ${when(ss.next_resume_at)}）`
       : '';
+    if (ss.pause_reason) {
+      return { label: '已自动暂停', cls: 'neg', detail: `${ss.pause_reason} · 已完成 trial 保留，网络恢复后点击「一键继续」从断点恢复${schedPart}${extra}` };
+    }
     return { label: '已暂停', cls: 'warn', detail: `手动暂停中 · 已完成 trial 保留，点击「一键继续」从断点恢复${schedPart}${extra}` };
   }
   if (ss.mode === 'window_paused') {

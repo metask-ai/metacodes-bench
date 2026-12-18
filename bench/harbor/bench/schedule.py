@@ -37,6 +37,7 @@ def default_schedule() -> Dict[str, Any]:
 def default_state() -> Dict[str, Any]:
     return {
         "paused": False,
+        "pause_reason": None,
         "override_until": None,
         "schedule": default_schedule(),
     }
@@ -195,7 +196,9 @@ def normalize_state(raw: Any) -> Dict[str, Any]:
             sched = validate_schedule(raw["schedule"])
         except ValueError:
             pass
-    return {"paused": paused, "override_until": override_until, "schedule": sched}
+    reason = raw.get("pause_reason")
+    pause_reason = reason.strip()[:500] if paused and isinstance(reason, str) and reason.strip() else None
+    return {"paused": paused, "pause_reason": pause_reason, "override_until": override_until, "schedule": sched}
 
 
 def in_window(local_dt: datetime, window: Dict[str, Any]) -> bool:
@@ -313,6 +316,7 @@ def evaluate(state: Dict[str, Any], at: Optional[datetime] = None) -> Dict[str, 
     next_pause_at = next_change if (enabled and in_win) else None
     return {
         "paused": paused,
+        "pause_reason": normalized["pause_reason"],
         "running_allowed": running_allowed,
         "mode": mode,
         "in_window": in_win,

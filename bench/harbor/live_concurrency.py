@@ -5,6 +5,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -17,6 +18,8 @@ SAMPLE_SECONDS = 30.0
 TARGET_LOAD = 0.8
 TOLERANCE = 0.1
 GROWTH = 0.25
+GROWTH_SLOT_SECONDS = 2 * SAMPLE_SECONDS
+GROWTH_DIR = Path(tempfile.gettempdir()) / "metacodes-bench-growth"
 
 Setting = collections.namedtuple("Setting", "limit auto")
 Usage = collections.namedtuple("Usage", "cpu memory")
@@ -97,7 +100,7 @@ class HostLoad:
 
 def next_limit(limit, ceiling, running, usage):
     pressure = max(usage) / TARGET_LOAD
-    if pressure > 1 + TOLERANCE:
+    if pressure > 1:
         wanted = min(limit, math.floor(running / pressure))
     elif pressure < 1 - TOLERANCE and running >= limit:
         grown = limit + max(1, math.floor(limit * GROWTH))
@@ -107,12 +110,35 @@ def next_limit(limit, ceiling, running, usage):
     return max(1, min(ceiling, wanted))
 
 
+class HostGrowth:
+    def __init__(self, directory=GROWTH_DIR, clock=time.time):
+        self.directory = Path(directory)
+        self.clock = clock
+
+    def claim(self):
+        slot = int(self.clock() // GROWTH_SLOT_SECONDS)
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            os.close(os.open(self.directory / str(slot), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except FileExistsError:
+            return False
+        except OSError:
+            return True
+        for entry in self.directory.iterdir():
+            if entry.name.isdigit() and int(entry.name) < slot:
+                try:
+                    entry.unlink()
+                except OSError:
+                    pass
+        return True
+
+
 def percent(value):
     return None if value is None else round(100.0 * value, 1)
 
 
 class LiveLimit:
-    def __init__(self, path, fallback, running=lambda: 0, load=HostLoad, log=report):
+    def __init__(self, path, fallback, running=lambda: 0, load=HostLoad, log=report, growth=None):
         self.path = path
         self.fallback = Setting(fallback, False)
         self.setting = read_setting(path, self.fallback)
@@ -120,6 +146,7 @@ class LiveLimit:
         self.running = running
         self.load_source = load
         self.log = log
+        self.growth = growth or HostGrowth()
         self.load = None
         self.auto_limit = None
         self.sampled_at = 0.0
@@ -151,7 +178,9 @@ class LiveLimit:
             self.usage = self.load.sample()
             if self.usage is not None:
                 before = self.auto_limit
-                self.auto_limit = next_limit(before, ceiling, self.running(), self.usage)
+                wanted = next_limit(before, ceiling, self.running(), self.usage)
+                if wanted <= before or self.growth.claim():
+                    self.auto_limit = wanted
                 if self.auto_limit != before:
                     self.log(f"自动并发 {before} → {self.auto_limit}（CPU {percent(self.usage.cpu)}%，"
                              f"内存 {percent(self.usage.memory)}%，上限 {ceiling}）")

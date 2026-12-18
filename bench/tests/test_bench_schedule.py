@@ -728,6 +728,15 @@ class ProfileScheduleStateMachineTest(unittest.TestCase):
         self.assertEqual(reloaded.get(pid)["status"], "running")
         self.assertEqual(len(self.runs.launched), 1)
 
+    def test_a_pause_keeps_its_reason_until_resumed(self):
+        self.pm.pause(reason="执行机器 relay 连不上外网")
+        reloaded = profiles.ProfileManager(self.runs, clock=self.clock)
+        self.assertEqual(reloaded.schedule_status()["pause_reason"], "执行机器 relay 连不上外网")
+        reloaded.resume()
+        self.assertIsNone(reloaded.schedule_status()["pause_reason"])
+        self.pm.pause()
+        self.assertIsNone(self.pm.schedule_status()["pause_reason"])
+
     def test_recurring_idle_window_auto_pauses_and_auto_resumes(self):
         self.clock.set(_utc(2026, 6, 15, 22, 30))
         self.pm.set_schedule({
