@@ -1844,7 +1844,11 @@ treated as stale.
 ## Using the page
 
 The workbench opens on Profiles. Open one to see its frozen MetaCodes version,
-latest results and submitted jobs. Select profiles in the list to compare
+latest results and submitted jobs. A profile's per-suite scores come from one
+day's runs only, the newest day with results for that suite, in the schedule's
+timezone; earlier days are listed under them and are not mixed in. A run that
+resumes or reruns an item's current round counts on the day that round started.
+Select profiles in the list to compare
 their summaries and choose results from the same suite for a task comparison.
 System settings (系统配置) contains the database, model providers and Metask login.
 Open 监控 in the rail to inspect an execution machine's load, network, mirrors, Docker and caches.

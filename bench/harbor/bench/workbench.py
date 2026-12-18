@@ -17,7 +17,7 @@ from bench.harbor import suites
 from bench.harbor.command import HARNESSES, harness_view
 from bench.harbor.suites import artificial_analysis, leaderboards
 from bench.harbor.bench import fa_board
-from bench.harbor.bench import builds, data, datasets, executors, monitor, prices, primary_scores, results, trace_analysis, triage
+from bench.harbor.bench import builds, data, datasets, executors, monitor, prices, primary_scores, results, schedule, trace_analysis, triage
 from bench.harbor.bench.harness_versions import HarnessVersions
 from bench.harbor.bench.profiles import (
     ITEM_DONE,
@@ -122,7 +122,9 @@ def _overview_profile(profile):
     card = _queue_profile(profile)
     card.update(_fields(profile, "progress", "last_run_at", "authoritative"))
     card.update(scores(profile))
-    card["by_suite"] = [{**_fields(s, "suite", "suite_name"), **scores(s)} for s in profile["by_suite"]]
+    card["by_suite"] = [{**_fields(s, "suite", "suite_name", "date"), **scores(s),
+                         "rounds": [{"date": r["date"], **scores(r)} for r in s.get("rounds") or []]}
+                        for s in profile["by_suite"]]
     for item, source in zip(card["items"], profile["items"]):
         item.update(_fields(source, "submission", "suite", "suite_name", "model", "run", "previous_runs",
                             "resumed_runs", "attempts", "started_at", "authoritative"))
@@ -467,6 +469,28 @@ def _item_job(item, views):
         "execution_status": None if active else last.get("execution_status"),
         "summary": summary,
     }
+
+
+def _run_day(view, tz):
+    started = schedule.parse_utc(view.get("started_at"))
+    return started.astimezone(tz).strftime("%Y-%m-%d") if started else ""
+
+
+def run_days(record, views, tz):
+    days = {}
+    for item in record.get("items") or []:
+        current = [name for name in current_runs(item) if name in views]
+        round_day = min((_run_day(views[name], tz) for name in current), default="")
+        for name in item_runs(item):
+            if name in views:
+                days[name] = round_day if name in current else _run_day(views[name], tz)
+    return days
+
+
+def results_by_day(record, views, tz):
+    days = run_days(record, views, tz)
+    return {day: latest_results(record, {name: views[name] for name, d in days.items() if d == day})[0]
+            for day in sorted(set(days.values()), reverse=True)}
 
 
 def latest_results(record, views):
@@ -1220,6 +1244,13 @@ class Workbench:
             found.update((r["id"], r) for r in self.profiles.records())
         return sorted(found.values(), key=lambda r: r.get("created_at") or "", reverse=True)
 
+    def results_timezone(self):
+        zone = (self.profiles.schedule_state()["schedule"].get("timezone") if self.profiles is not None else None)
+        try:
+            return schedule.parse_timezone(zone)[0]
+        except ValueError:
+            return schedule.local_tzinfo()
+
     def profile_summary(self, record, views) -> Dict[str, Any]:
         value = public_profile(record)
         done, planned = 0, 0
@@ -1238,22 +1269,33 @@ class Workbench:
                 if waiting:
                     done += job["summary"]["trials"] - job["summary"]["counts"]["running"]
                 item["job"] = job
-        latest, _ = latest_results(record, views)
-        distinct = distinct_results(latest)
-        value["summary"] = group_summary({key: group for key, (_, _, group) in distinct.items()})
-        value["by_model"], value["common_tasks"] = model_comparison(distinct)
-        value["by_suite"] = []
+        by_day = results_by_day(record, views, self.results_timezone())
         suite_names = {item["suite"]: item.get("suite_name") or item["suite"] for item in value["items"]}
         for item in value["items"]:
             for suite in item.get("shared_tasks", {}):
                 suite_names[suite] = suite_name(suite)
+        latest = {}
+        value["by_suite"] = []
         for suite, name in sorted(suite_names.items()):
-            scoped = {key: result for key, result in latest.items() if key[0] == suite}
-            value["by_suite"].append({
-                "suite": suite, "suite_name": name,
-                "summary": group_summary({key: group for key, (_, _, group) in scoped.items()}),
-                "by_model": model_comparison(scoped)[0],
-            })
+            rounds = []
+            for day, day_latest in by_day.items():
+                scoped = {key: result for key, result in day_latest.items() if key[0] == suite}
+                if scoped:
+                    rounds.append({"date": day, "scoped": scoped})
+            entry = {"suite": suite, "suite_name": name, "summary": group_summary({}), "by_model": [], "rounds": []}
+            for index, found in enumerate(rounds):
+                scoped = found.pop("scoped")
+                found["summary"] = group_summary({key: group for key, (_, _, group) in scoped.items()})
+                found["by_model"] = model_comparison(scoped)[0]
+                if index == 0:
+                    latest.update(scoped)
+                    entry.update(date=found["date"], summary=found["summary"], by_model=found["by_model"])
+                else:
+                    entry["rounds"].append(found)
+            value["by_suite"].append(entry)
+        distinct = distinct_results(latest)
+        value["summary"] = group_summary({key: group for key, (_, _, group) in distinct.items()})
+        value["by_model"], value["common_tasks"] = model_comparison(distinct)
         value["progress"] = {"done": done, "planned": planned} if planned else None
         value["models"] = sorted({i.get("model") for i in value["items"] if i.get("model")})
         value["suites"] = sorted(suite_names)

@@ -919,6 +919,7 @@ details[open]>.profile-settings-summary::after{content:"收起 ▴"}
 .home-progress { display:grid; gap:5px }
 .home-progress progress { width:100%; height:5px; accent-color:var(--accent) }
 .home-result .outcome-bar { margin-top:6px; height:4px }
+.home-result .home-round { display:block; margin:4px 0 0; font-size:11px; color:var(--faint) }
 @media(max-width:960px) {
   .home-lane-row { gap:10px; grid-template-columns: minmax(0,1fr) minmax(0,1fr) }
 }
