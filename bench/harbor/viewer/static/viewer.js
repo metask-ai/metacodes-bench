@@ -432,6 +432,19 @@ function profileSuiteSlice(p, suiteId, model) {
   }
   return (p.models || []).length === 1 && p.models[0] === model ? (entry.summary || null) : null;
 }
+function suiteRounds(p, suiteId, model) {
+  const entry = (p.by_suite || []).find((e) => e.suite === suiteId);
+  const slice = (round) => {
+    if (!model || model === 'all' || model === '__none__') return round.summary || null;
+    if (Array.isArray(round.by_model)) return round.by_model.find((m) => m.model === model)?.summary || null;
+    return (p.models || []).length === 1 && p.models[0] === model ? (round.summary || null) : null;
+  };
+  return (entry?.rounds || []).map((round) => ({ date: round.date, summary: slice(round) }))
+    .filter((round) => round.summary?.trials > 0);
+}
+function shortDate(day) {
+  return day ? day.slice(5) : '';
+}
 function suiteRateHeadline(score) {
   const hasData = Boolean(score && (score.trials > 0 || score.one_shot_pass_rate != null || score.first_pass_rate != null));
   if (!hasData) return { main: '—', cls: null, sub: '' };
@@ -1211,16 +1224,21 @@ function agentQueue(pairs, compare, redraw, toggleComparison, scheduleStatus, lo
       (p.items || []).some((i) => i.status === 'running' && i.pause_requested)
       || (p.status === 'queued' && scheduleStatus && !scheduleStatus.running_allowed)
     );
-    const result = (suite, title, summary) => {
+    const result = (suite, title, summary, date, rounds = []) => {
       const headline = suiteRateHeadline(summary);
       return h('button', { class: 'home-result', onclick: () => open(suite), title },
-        h('span', { text: title }), h('div', {}, h('b', { class: headline.cls, text: headline.main }), h('small', { text: headline.sub })),
-        outcomeBar(summary.counts || {}, summary.trials));
+        h('span', { text: date ? `${title} · ${shortDate(date)}` : title }),
+        h('div', {}, h('b', { class: headline.cls, text: headline.main }), h('small', { text: headline.sub })),
+        outcomeBar(summary.counts || {}, summary.trials),
+        ...rounds.slice(0, 2).map((round) => {
+          const older = suiteRateHeadline(round.summary);
+          return h('small', { class: 'home-round mono', text: `${shortDate(round.date)} ${older.main} ${older.sub}` });
+        }));
     };
     const scores = [];
     for (const entry of p.by_suite || []) {
       const s = profileSuiteSlice(p, entry.suite, model);
-      if (s?.trials > 0) scores.push(result(entry.suite, entry.suite_name || entry.suite, s));
+      if (s?.trials > 0) scores.push(result(entry.suite, entry.suite_name || entry.suite, s, entry.date, suiteRounds(p, entry.suite, model)));
     }
     const summary = profileSliceSummary(p, model);
     if (!p.by_suite?.length && summary.trials > 0) scores.push(result('all', '有效通过率', summary));
