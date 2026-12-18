@@ -1521,7 +1521,9 @@ task container (main) --HTTP(S)_PROXY--> metacodes-gateway:3128 (squid)
   on the task's directory name) sets its own networking (`network_mode` other than `public` or
   `allow_internet = false` anywhere in `task.toml`, or `network_mode` /
   `networks` on a compose service): Harbor enforces those with its own
-  egress sidecar, which a gateway network on `main` would bypass.
+  egress sidecar, which a gateway network on `main` would bypass. Settings
+  under `[verifier.environment]` do not count: they belong to the separate
+  verifier container, which Harbor starts without the run's compose overlay.
 - **Image builds** are not affected: `docker build` uses the executor's own
   network, as before.
 

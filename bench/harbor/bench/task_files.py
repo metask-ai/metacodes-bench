@@ -216,6 +216,10 @@ TOML_NO_INTERNET = re.compile(r"""^\s*(?:allow_internet|"allow_internet"|'allow_
 FROM_LINE = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)", re.I | re.M)
 
 
+def separate_verifier_section(section: str) -> bool:
+    return section == "verifier.environment" or section.endswith(".verifier.environment")
+
+
 def references(files: Iterable[tuple[str, str]]) -> TaskReferences:
     task = TaskReferences()
     for kind, text in files:
@@ -231,7 +235,8 @@ def references(files: Iterable[tuple[str, str]]) -> TaskReferences:
                 if header:
                     section = header[1].strip("\"'")
                 mode = TOML_NETWORK_MODE.match(line)
-                if (mode and (mode[1] or mode[2]) != "public") or TOML_NO_INTERNET.match(line):
+                restricted = (mode and (mode[1] or mode[2]) != "public") or TOML_NO_INTERNET.match(line)
+                if restricted and not separate_verifier_section(section):
                     task.network_restricted = True
                 image = TOML_IMAGE.match(line)
                 if image:

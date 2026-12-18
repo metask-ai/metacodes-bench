@@ -663,7 +663,10 @@ class TaskNetworkingTest(unittest.TestCase):
 
     def test_tasks_that_choose_their_own_network_are_recognised(self):
         self.assertFalse(self.references('[environment]\nnetwork_mode = "public"\n').own_networking)
-        self.assertTrue(self.references('[verifier.environment]\nnetwork_mode = "no-network"\n').own_networking)
+        self.assertTrue(self.references('[verifier]\nnetwork_mode = "no-network"\n').own_networking)
+        self.assertFalse(self.references('[verifier.environment]\nnetwork_mode = "no-network"\n').own_networking)
+        self.assertFalse(self.references("[verifier.environment]\nallow_internet = false\n").own_networking)
+        self.assertFalse(self.references("[steps.verifier.environment]\nallow_internet = false\n").own_networking)
         self.assertTrue(self.references("[environment]\nallow_internet = false\n").own_networking)
         self.assertFalse(self.references("[environment]\nallow_internet = true\n").own_networking)
         self.assertTrue(self.references(compose="services:\n  main:\n    network_mode: host\n").own_networking)
@@ -879,7 +882,7 @@ class GatewayRunTest(unittest.TestCase):
     def test_a_run_keeps_direct_egress_when_a_task_owns_its_network_or_the_gateway_is_down(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self.task(root, "web-1", toml='[verifier.environment]\nnetwork_mode = "no-network"\n')
+            self.task(root, "web-1", toml='[verifier]\nnetwork_mode = "no-network"\n')
             run, probes, logged = self.stage(root, json.dumps(ROUTE))
         self.assertNotIn("networks", run.overlay or {})
         self.assertFalse(any("metacodes-gateway" in probe for probe in probes), probes)
