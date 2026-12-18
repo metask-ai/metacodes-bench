@@ -101,6 +101,14 @@ class FakeLoad:
         return FakeLoad.samples.pop(0)
 
 
+class Gate:
+    def __init__(self, open_):
+        self.open = open_
+
+    def claim(self):
+        return self.open
+
+
 class AutoLimitTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -113,10 +121,11 @@ class AutoLimitTest(unittest.TestCase):
         FakeLoad.measurable = True
         self.running = 0
         self.logged = []
+        self.growth = Gate(True)
 
     def limit(self):
         return live_concurrency.LiveLimit(self.path, 2, running=lambda: self.running, load=FakeLoad,
-                                          log=self.logged.append)
+                                          log=self.logged.append, growth=self.growth)
 
     def test_the_setting_carries_the_mode_and_its_ceiling(self):
         live_concurrency.write(self.path, 8, auto=True)
@@ -139,6 +148,7 @@ class AutoLimitTest(unittest.TestCase):
         self.assertEqual(live_concurrency.next_limit(1, 8, 1, usage(0.1, 0.5)), 2)
         self.assertEqual(live_concurrency.next_limit(8, 16, 8, usage(0.3, 0.96)), 6)
         self.assertEqual(live_concurrency.next_limit(8, 16, 10, usage(1.0, 0.5)), 8)
+        self.assertEqual(live_concurrency.next_limit(8, 16, 8, usage(0.85, 0.2)), 7)
         self.assertEqual(live_concurrency.next_limit(4, 16, 0, usage(1.0, 0.5)), 1)
 
     def test_a_loaded_baseline_still_lets_an_idle_queue_reach_its_ceiling(self):
@@ -171,6 +181,25 @@ class AutoLimitTest(unittest.TestCase):
         self.assertEqual(limit.current(), 2)
         live_concurrency.write(self.path, 7)
         self.assertEqual(limit.current(), 7)
+
+    def test_runs_on_one_host_take_turns_to_grow(self):
+        now = [1000.0]
+        growth = live_concurrency.HostGrowth(Path(self.tmp.name) / "growth", clock=lambda: now[0])
+        self.assertTrue(growth.claim())
+        self.assertFalse(live_concurrency.HostGrowth(growth.directory, clock=lambda: now[0]).claim())
+        now[0] += live_concurrency.GROWTH_SLOT_SECONDS
+        self.assertTrue(growth.claim())
+        self.assertEqual(len(list(growth.directory.iterdir())), 1)
+
+    def test_a_run_that_loses_its_turn_keeps_its_limit_but_still_shrinks(self):
+        self.growth = Gate(False)
+        live_concurrency.write(self.path, 6, auto=True)
+        limit = self.limit()
+        self.running = 3
+        self.assertEqual(limit.current(), 3)
+        FakeLoad.samples = [live_concurrency.Usage(0.2, 0.3), live_concurrency.Usage(1.0, 0.5)]
+        self.assertEqual(limit.current(), 3)
+        self.assertEqual(limit.current(), 2)
 
     def test_a_host_without_load_readings_runs_at_the_ceiling(self):
         FakeLoad.measurable = False

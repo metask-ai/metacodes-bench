@@ -37,7 +37,7 @@ from bench.harbor import live_concurrency, suites
 from bench.harbor.command import (ADVANCED_FEATURES, DEFAULT_EXECUTABLE, bundle_version, check_bundle, checked_executable,
                                     checked_harness, default_settings, harness_view, resolve_executable)
 from bench.harbor.store.ingest import PROFILES_DIR
-from bench.harbor.bench import builds, data, executors, results, schedule, setup
+from bench.harbor.bench import builds, data, egress_guard, executors, results, schedule, setup
 from bench.harbor.bench.runner import (ACTIVE, DEFAULT_CONCURRENCY, DEFAULT_FEATURES, ExecutorUnreachable, atomic_json,
                                               chosen_features, now, settings)
 
@@ -676,10 +676,11 @@ class ProfileManager:
                     pass
         return changed
 
-    def pause(self) -> Dict[str, Any]:
+    def pause(self, reason: Optional[str] = None) -> Dict[str, Any]:
         with self.lock:
             state = self.schedule_state()
             state["paused"] = True
+            state["pause_reason"] = reason
             state["override_until"] = None
             self._write_schedule_state(state)
             self._request_pause_active()
@@ -695,6 +696,7 @@ class ProfileManager:
             now_dt = self.clock()
             state = self.schedule_state()
             state["paused"] = False
+            state["pause_reason"] = None
             sched = state["schedule"]
             if override_window and sched["enabled"] and not schedule.in_any_window(now_dt, sched):
                 state["override_until"] = schedule.next_transition(now_dt, sched)
@@ -1546,6 +1548,20 @@ class ProfileManager:
 
         self._thread = threading.Thread(target=loop, name="bench-profiles", daemon=True)
         self._thread.start()
+        guard = egress_guard.EgressGuard(self.runs, self.pause)
+
+        def watch_egress() -> None:
+            while not self._stop.wait(egress_guard.CHECK_SECONDS):
+                try:
+                    reason = guard.check()
+                except Exception as exc:  # a failed probe must not stop the watch
+                    print(f"bench egress: {type(exc).__name__}: {exc}", flush=True)
+                    continue
+                if reason:
+                    print(f"bench egress: 已暂停队列：{reason}", flush=True)
+
+        self._egress_thread = threading.Thread(target=watch_egress, name="bench-egress", daemon=True)
+        self._egress_thread.start()
 
     def request_stop(self) -> None:
         self._stop.set()

@@ -1938,6 +1938,7 @@ driver hot upgrades, including runs whose saved specs use schema 1.
 The Profiles queue supports global pause / one-click resume, recurring idle-hour run windows, and one-time scheduled starts (`bench/harbor/bench/schedule.py`). Global state lives in `<jobs_dir>/.bench-schedule.json` (rewritten atomically) and is evaluated dynamically by the scheduler thread (`ProfileManager._advance`), never copied into queued items or launch requests.
 
 - **Global pause & one-click resume** (`POST /api/pause`, `POST /api/resume`): Pausing stops new items from launching and gracefully cancels currently running profile items (`pause_requested`). When a paused run finishes stopping, `ProfileManager.settle` keeps any runs that already produced valid completed trials in `resumed_runs`, moves zero-progress runs to `previous_runs`, computes remaining unfinished tasks (`valid < attempts`), and requeues the item in place as `pending` (or marks it `finished` if all tasks finished before the stop). Clicking 一键继续 (`POST /api/resume`) immediately relaunches only the remaining tasks while preserving completed trial results. Explicit cancel/stop (`POST /api/profile/cancel`, `POST /api/profile/item` with `stop`, `POST /api/profile/submission` with `cancel`) always takes precedence over pause.
+- **Pause when an execution machine loses the internet**: while runs are active on an `ssh` executor, the workbench probes the origin sites of 监控 (Docker Hub, ghcr.io, GitHub, PyPI, Hugging Face, astral.sh) from that machine every 2 minutes. When none of them answers on 2 checks in a row, it pauses the whole queue as above and keeps the reason (`pause_reason`, shown as 已自动暂停); 一键继续 clears it. A check that cannot reach the machine over SSH does not count.
 - **Idle/busy recurring schedule** (`GET /api/schedule`, `POST /api/schedule`): Configure one or more weekly idle windows (`enabled`, `timezone` defaulting to `local`, `windows: [{days, start, end}]`, supporting overnight windows where `start > end` such as `22:00`–`08:00` and full-day `00:00`–`24:00`). Outside idle windows, the scheduler automatically pauses active runs and holds pending items (`mode: "window_paused"`), then automatically resumes when the next idle window opens. During a busy window, `POST /api/resume` with `{"override_window": true}` temporarily resumes running until the next idle window begins (`override_until`), after which normal window scheduling takes over again.
 - **One-time scheduled test start** (`start_at` on `POST /api/profiles/run`): Queue an item or multi-harness batch with an ISO-8601 timestamp (`start_at`, normalized to UTC on the queued item). The scheduler skips items whose `start_at` is still in the future without blocking other due items in the queue. Clicking 立即开始 (`action: "start_now"` on `POST /api/profile/item` or `POST /api/profile/submission`) clears `start_at` immediately.
 
@@ -2246,12 +2247,16 @@ from the load of the machine Harbor runs on. The file then reads
 `auto <limit>`, and the control line carries `"auto": true`. Every 30
 seconds the queue reads CPU busy time and used memory (`/proc/stat`,
 `/proc/meminfo`) and takes the higher of the two as the load, with a
-target of 80%. Above 88% it lowers the limit to about
+ceiling of 80%. Above 80% it lowers the limit to about
 `running × 80% / load`. Trials already running finish; the queue only starts
 fewer. Below 72%, while every slot is taken, it raises the limit by a
 quarter (at least 1), up to the same estimate rounded up (so a host whose
 memory is already half used still grows one trial at a time) and the upper
-limit. Between those two points the limit stays. Turning auto on starts from
+limit. Between those two points the limit stays. Runs on the same host take
+turns to grow: a raise first claims the current one-minute slot (a file in
+`<tempdir>/metacodes-bench-growth`), and a run that finds the slot taken
+keeps its limit until a later sample, so several runs seeing the same idle
+moment do not all start more trials at once. Lowering never waits. Turning auto on starts from
 the number of trials running, or 1 at the start of a run. A host without
 `/proc` runs at the upper limit. Each change goes to Harbor's log as
 `[并发] 自动并发 a → b`. The current value goes to `<file>.live`, and the
