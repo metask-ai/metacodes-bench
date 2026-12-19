@@ -2501,7 +2501,7 @@ class Workbench:
     def store_status(self, can_edit) -> Dict[str, Any]:
         store = self.library.store
         with store.read() as tx:
-            stale = int(tx.one("SELECT COUNT(*) FROM trials WHERE projection <> ?", (ingest.PROJECTION,))[0])
+            stale = ingest.stale_trial_count(tx)
             latest = tx.one("SELECT MAX(ingested_at) FROM jobs")[0]
         try:
             import psycopg  # noqa: F401 - optional, PostgreSQL only

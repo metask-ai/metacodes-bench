@@ -2705,7 +2705,10 @@ database, not the directory, is the record.
 | projection | `jobs.header_json`, `trials.row_json`, `trials.detail_json` | Exactly what the page shows, computed by the viewer's file projection from the stored bytes |
 
 Projections are recomputed from the stored bytes when either the bytes or
-the projection code changes. Metric definitions therefore stay identical to
+the projection code changes. While a Bench node's run is active, only that
+node's worker recomputes the run's job, with its own projection code: a
+workbench on another version leaves the job alone until the run ends, so the
+two never take turns rewriting it. Metric definitions therefore stay identical to
 a live jobs directory: the contract test compares every view, CSV and
 summary from files with the same view from the database, also after the files
 are deleted. CHECK and foreign-key constraints reject unknown statuses,

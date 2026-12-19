@@ -617,6 +617,34 @@ class IngestTest(StoreCase):
         library = StoreLibrary(store)
         self.assertEqual(normal({n: library.job_view(n) for n in library.job_names()}), expected)
 
+    def test_refresh_leaves_a_running_worker_job_to_its_worker(self):
+        for name in ("running-job", "unknown-run-job", "ended-job", "local-job"):
+            _trial(_job(self.root, name, "m", planned=1), "task__a", reward=1)
+        store = self.sqlite()
+        ingest.ingest_root(store, self.root)
+        with store.transaction() as tx:
+            for job in ("running-job", "unknown-run-job", "ended-job"):
+                tx.execute("INSERT INTO worker_jobs (job, log_tail, ingested_at) VALUES (?, '', '')", (job,))
+            for job, status in (("running-job", "running"), ("ended-job", "finished")):
+                tx.execute("INSERT INTO runs (name, status, record_json, source_dir, ingested_at) "
+                           "VALUES (?, ?, '{}', '', '')", (job, status))
+            tx.execute("UPDATE trials SET projection = 'worker'")
+            tx.execute("UPDATE jobs SET projection = 'worker'")
+            self.assertEqual(ingest.stale_trial_count(tx), 2)
+        with patch.object(ingest, "get_blobs", wraps=ingest.get_blobs) as fetched:
+            self.assertEqual([r.name for r in ingest.refresh_projections(store)], ["ended-job", "local-job"])
+            fetched.reset_mock()
+            self.assertEqual(ingest.refresh_projections(store), [])
+            fetched.assert_not_called()
+        with store.read() as tx:
+            self.assertEqual(tx.query("SELECT job, projection FROM trials ORDER BY job"), [
+                ("ended-job", ingest.PROJECTION), ("local-job", ingest.PROJECTION),
+                ("running-job", "worker"), ("unknown-run-job", "worker")])
+            self.assertEqual(ingest.stale_trial_count(tx), 0)
+        with store.transaction() as tx:
+            tx.execute("UPDATE runs SET status = 'cancelled' WHERE name = 'running-job'")
+        self.assertEqual([r.name for r in ingest.refresh_projections(store)], ["running-job"])
+
     def test_conflicting_job_name_from_another_live_directory_is_skipped(self):
         _trial(_job(self.root, "dup", "first", planned=1), "task__a", reward=1.0)
         other = self.temp / "other"
