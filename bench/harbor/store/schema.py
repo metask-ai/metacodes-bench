@@ -32,7 +32,9 @@ from __future__ import annotations
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 TRIAL_STATUSES = ("pass", "partial", "fail", "timeout", "invalid", "running")
-RUN_STATUSES = ("queued", "starting", "running", "cancelling", "finished", "failed", "cancelled", "interrupted")
+ACTIVE_RUN_STATUSES = ("queued", "starting", "running", "cancelling")
+ENDED_RUN_STATUSES = ("finished", "failed", "cancelled", "interrupted")
+RUN_STATUSES = ACTIVE_RUN_STATUSES + ENDED_RUN_STATUSES
 PROFILE_STATUSES = ("queued", "running", "cancelling", "finished", "cancelled")
 FILE_KINDS = ("job_config", "job_result", "request_metrics", "trial_config", "trial_result",
               "trajectory", "agent_log", "verifier", "trial_other", "job_other")

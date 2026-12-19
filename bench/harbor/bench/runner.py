@@ -24,7 +24,7 @@ from bench.harbor.command import (ADVANCED_FEATURES, DEFAULT_EXECUTABLE, HARNESS
                                     TEAMWORK_TIMEOUT_MULTIPLIER, check_bundle, checked_executable, checked_harness,
                                     harness_label, resolve_executable)
 from bench.harbor.profiling import harness_problem, route_problem
-from bench.harbor.store import config as store_config
+from bench.harbor.store import config as store_config, schema as store_schema
 from bench.harbor.bench import builds, data, executors
 from bench.harbor.bench.account import Account, is_transient_account_error
 from bench.harbor.bench.providers import KEY_ENV as PROVIDER_KEY_ENV, Providers, loopback, write_config
@@ -36,7 +36,7 @@ MAX_OUTPUT_TOKENS = 131072
 SAMPLE_TASKS = list(suites.BY_ID[suites.DEFAULT_SUITE].default_tasks)
 TASK = suites.TASK
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
-ACTIVE = {"queued", "starting", "running", "cancelling"}
+ACTIVE = set(store_schema.ACTIVE_RUN_STATUSES)
 DEFAULT_CONCURRENCY = 10  # a new profile's, until its page changes it
 _worker_probe_lock = threading.Lock()
 

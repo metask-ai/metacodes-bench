@@ -25,7 +25,7 @@ def status(active: store_config.StoreConfig, as_json: bool) -> int:
     try:
         counts = store.counts()
         with store.read() as tx:
-            stale = int(tx.one("SELECT COUNT(*) FROM trials WHERE projection <> ?", (ingest.PROJECTION,))[0])
+            stale = ingest.stale_trial_count(tx)
             latest = tx.one("SELECT MAX(ingested_at) FROM jobs")[0]
         value = {**store.describe(), "counts": counts, "stale_projections": stale, "last_ingested_at": latest}
     finally:

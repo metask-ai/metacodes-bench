@@ -706,17 +706,28 @@ def refresh_job_projection(store: Store, name: str, log: Callable[[str], None],
     return result
 
 
+WORKER_HELD = ("SELECT job FROM worker_jobs WHERE job NOT IN (SELECT name FROM runs WHERE status IN ("
+               + ", ".join("?" for _ in schema.ENDED_RUN_STATUSES) + "))")
+
+
+def stale_trial_count(tx: Tx) -> int:
+    return int(tx.one("SELECT COUNT(*) FROM trials WHERE projection <> ? AND job NOT IN (" + WORKER_HELD + ")",
+                      (PROJECTION,) + schema.ENDED_RUN_STATUSES)[0])
+
+
 def refresh_projections(store: Store, log: Callable[[str], None] = lambda message: None,
                         stop: Optional[threading.Event] = None) -> List[JobResult]:
     """Recompute stale projections of jobs that exist only in the store
     (copied from another machine, or whose directory was removed). A job
-    whose name could not be written back safely is left alone."""
+    whose name could not be written back safely is left alone, and so is a
+    worker's job until its run ends: the worker reprojects it with its own
+    code meanwhile."""
     if _stopped(stop):
         return []
     with store.read() as tx:
         stale = sorted({row[0] for row in tx.query(
-            "SELECT name FROM jobs WHERE projection <> ? UNION SELECT job FROM trials WHERE projection <> ?",
-            (PROJECTION, PROJECTION))})
+            "SELECT name FROM jobs WHERE projection <> ? UNION SELECT job FROM trials WHERE projection <> ? "
+            "EXCEPT " + WORKER_HELD, (PROJECTION, PROJECTION) + schema.ENDED_RUN_STATUSES)})
     results = []
     for name in stale:
         if _stopped(stop):
