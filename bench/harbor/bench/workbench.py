@@ -1280,12 +1280,12 @@ class Workbench:
             rounds = []
             for day, day_latest in by_day.items():
                 scoped = {key: result for key, result in day_latest.items() if key[0] == suite}
-                if scoped:
-                    rounds.append({"date": day, "scoped": scoped})
+                summary = group_summary({key: group for key, (_, _, group) in scoped.items()})
+                if summary["valid"]:
+                    rounds.append({"date": day, "scoped": scoped, "summary": summary})
             entry = {"suite": suite, "suite_name": name, "summary": group_summary({}), "by_model": [], "rounds": []}
             for index, found in enumerate(rounds):
                 scoped = found.pop("scoped")
-                found["summary"] = group_summary({key: group for key, (_, _, group) in scoped.items()})
                 found["by_model"] = model_comparison(scoped)[0]
                 if index == 0:
                     latest.update(scoped)
