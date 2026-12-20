@@ -123,21 +123,23 @@ class FaRunnerTest(unittest.TestCase):
         self.assertEqual(env, {"PATH": "/bin"})
 
     @unittest.skipUnless(POSIX, "AutoFA 的配置加载器依赖 fcntl")
-    def test_subscription_switches_a_claude_profile_to_the_codex_login(self):
-        from autofa.config import ensure_default_config, load_config
+    def test_subscription_switches_a_saved_claude_profile_to_the_codex_login(self):
+        from autofa.config import load_config
         from autofa.harness.settings import behavior_judge_settings, harness_model, validate_harness_settings
         with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"AUTOFA_HOME": temp}):
-            ensure_default_config(require_harness=False)
-            settings = load_config()
-        settings.harness, settings.model = "claude", "claude-opus-5-5"
-        settings.behavior_judge_model, settings.behavior_judge_thinking = "claude-sonnet-5-5", "adaptive"
-        runner.use_subscription(settings, "codex")
+            (Path(temp) / "config.toml").write_text(
+                'harness = "claude"\nmodel = "claude-opus-5-5"\ncodex_auth = "endpoint"\n'
+                'behavior_judge_model = "claude-sonnet-5-5"\nbehavior_judge_thinking = "adaptive"\n', encoding="utf-8")
+            settings = runner.subscription_settings("codex")
+            reread = load_config()
+            with self.assertRaisesRegex(ValueError, "未知的分析引擎"):
+                runner.subscription_settings("pi")
         validate_harness_settings(settings)
-        judge = behavior_judge_settings(settings)
-        self.assertEqual((judge["harness"], judge["model"], judge["endpoint"]), ("codex", "gpt-6.1-sol", None))
         self.assertEqual(harness_model(settings.harness, settings.model, cfg=settings), "gpt-6-astra")
-        with self.assertRaisesRegex(ValueError, "未知的分析引擎"):
-            runner.use_subscription(settings, "pi")
+        reread.behavior_judge_harness = "codex"
+        for config in (settings, reread):
+            judge = behavior_judge_settings(config)
+            self.assertEqual((judge["harness"], judge["model"], judge["endpoint"]), ("codex", "gpt-6.1-sol", None))
 
     def test_results_dir_writes_initial_analysis(self):
         with tempfile.TemporaryDirectory() as temp:
