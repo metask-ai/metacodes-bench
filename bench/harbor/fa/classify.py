@@ -1,4 +1,4 @@
-"""`metacodes-bench fa classify`: one read-only Claude review per failed trial,
+"""`metacodes-bench fa classify`: one read-only agent review per failed trial,
 picking the earliest unrecovered root cause from AutoFA's 53-code taxonomy."""
 from __future__ import annotations
 
@@ -13,11 +13,10 @@ import yaml
 from bench.harbor.bench.runner import atomic_json
 from bench.harbor.fa import runner
 
-JUDGE = "claude-agentic-v1"
 NO_FAILURE = "no_supported_failure"
 
 
-def autofa_config(job_dir: Path, work: Path, n_trials: int, workers: int) -> Dict[str, Any]:
+def autofa_config(job_dir: Path, work: Path, n_trials: int, workers: int, harness: str) -> Dict[str, Any]:
     return {
         "version": 2,
         "workflow": "classification",
@@ -26,7 +25,7 @@ def autofa_config(job_dir: Path, work: Path, n_trials: int, workers: int) -> Dic
         "taxonomy": {"runs": [{
             "first_pass": "agentic",
             "second_pass": "off",
-            "judges": [{"name": JUDGE, "harness": "claude", "workers": workers,
+            "judges": [{"name": f"{harness}-agentic-v1", "harness": harness, "workers": workers,
                         "output": str(work / "classifications.jsonl")}],
             "report": {"output": str(work / "report.html")},
         }]},
@@ -119,11 +118,12 @@ def write_classifications(directory: Path, job_dir: Path, trials: List[str]) -> 
     return len(rows)
 
 
-def run_autofa(config: Path) -> int:
+def run_autofa(config: Path, harness: str) -> int:
     from autofa.config import load_config
     from autofa.run_spec import load_autofa_config
     from autofa.taxonomy.cli import run_taxonomy_workflow
-    return run_taxonomy_workflow(load_autofa_config(config, load_config()))
+    settings = runner.use_subscription(load_config(), harness)
+    return run_taxonomy_workflow(load_autofa_config(config, settings))
 
 
 def prepare(args, root: Path, store, jobs_dir: Path) -> Path:
@@ -158,21 +158,21 @@ def finish(directory: Path, error: Optional[str] = None) -> None:
 
 def run(args, root: Path, store, jobs_dir: Path) -> int:
     directory = prepare(args, root, store, jobs_dir)
-    return run_prepared(directory, args.job, args.workers)
+    return run_prepared(directory, args.job, args.workers, args.harness)
 
 
-def run_prepared(directory: Path, job: str, workers: int) -> int:
-    analysis = update(directory, status="running", error=None, finished_at=None,
+def run_prepared(directory: Path, job: str, workers: int, harness: str) -> int:
+    analysis = update(directory, status="running", error=None, finished_at=None, harness=harness,
                       autofa_run_dir=str(directory / "autofa"))
     job_dir = directory / "input" / job
     work = directory / "autofa"
     work.mkdir(parents=True, exist_ok=True)
     config = work / "classify.yaml"
-    config.write_text(yaml.safe_dump(autofa_config(job_dir, work, len(analysis["trials"]), workers),
+    config.write_text(yaml.safe_dump(autofa_config(job_dir, work, len(analysis["trials"]), workers, harness),
                                      allow_unicode=True, sort_keys=False), encoding="utf-8")
-    print(f"归因 {len(analysis['trials'])} 个失败 trial；结果目录：{directory}", flush=True)
-    status = subprocess.run([sys.executable, "-m", "bench.harbor.fa.classify", str(config)],
-                            env=runner.claude_env()).returncode
+    print(f"用 {runner.HARNESSES[harness]} 归因 {len(analysis['trials'])} 个失败 trial；结果目录：{directory}", flush=True)
+    status = subprocess.run([sys.executable, "-m", "bench.harbor.fa.classify", str(config), harness],
+                            env=runner.subscription_env()).returncode
     done = write_classifications(directory, job_dir, analysis["trials"])
     error = None if status == 0 else f"AutoFA 分类退出码 {status}；已完成 {done} 条，可用 --resume {directory.name} 续跑"
     finish(directory, error)
@@ -183,4 +183,4 @@ def run_prepared(directory: Path, job: str, workers: int) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(run_autofa(Path(sys.argv[1])))
+    sys.exit(run_autofa(Path(sys.argv[1]), sys.argv[2]))

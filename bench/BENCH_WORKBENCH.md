@@ -1874,9 +1874,14 @@ A missing diagnosis or invalid trace without agent activity may need review.
 
 Once all four profiles finish and the same task set is in the evaluation
 database, **开始分析** confirms the entire group regardless of display filters.
-Use a standard Linux or macOS workbench with `uv sync` and a signed-in Claude
-Code. Confirmation spends subscription quota on pending failures. Optional
-discovery uses Claude Code on one job, preferring mixed outcomes, then runs
+Use a standard Linux or macOS workbench with `uv sync` and the analysis
+engine (分析引擎) chosen in the confirmation signed in on it: Claude Code
+(`claude auth login`) or Codex (`codex login` with a ChatGPT account). Either
+runs on that subscription: AutoFA drives Codex with `codex_auth = "login"`, and
+the analysis process drops `ANTHROPIC_API_KEY`, `CLAUDE_CODE_API_KEY`,
+`CLAUDE_API_KEY`, `OPENAI_API_KEY` and `CODEX_API_KEY` so no API key is billed.
+Confirmation spends that subscription's quota on pending failures. Optional
+discovery uses the same engine on one job, preferring mixed outcomes, then runs
 the resulting detectors locally on the remaining eligible jobs. This can also
 run after classification. The workbench saves results alongside CLI analyses
 and writes progress to `bench/fa/batch.json` and logs to
@@ -2866,8 +2871,11 @@ analysis core (`autofa`, `evalrdl_*`; upstream commit and local patches in its
 `metacodes-bench fa preflight --job J [--group G] [--task T]... [--limit N]`
 exports the selected trials from the evaluation database and runs AutoFA's
 rule-based cheating screen on them (`--input DIR` screens an exported Harbor job
-directory); it reports how many trials AutoFA parsed. `fa discover`, `fa detect`
-and `fa classify` are reserved for the analyses built on it.
+directory); it reports how many trials AutoFA parsed. `fa classify` and
+`fa discover` take `--harness claude|codex` (default `claude`) to pick the
+signed-in subscription that runs the analysis, recorded as `harness` in the
+analysis's `analysis.json`; `fa classify --resume` can continue with another
+engine. `fa detect` runs saved detectors without a model.
 `bench/workbuddy/` pins the WorkBuddy-Bench fork, `bench/tests/run.py` runs the
 unit suites in parallel processes, and `bench/bench_cli_smoke.py` installs the
 package with pip into a temporary directory and drives it against the

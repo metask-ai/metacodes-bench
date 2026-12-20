@@ -23,6 +23,10 @@ const icons = {
 };
 const agents = ['claude-code', 'codex', 'pi', 'metacodes'];
 const names = ['Claude Code', 'Codex', 'Pi', 'MetaCodes'];
+const harnesses = [
+  ['claude', 'Claude Code'],
+  ['codex', 'Codex'],
+];
 const categories = {
   pass: '通过',
   env: '环境',
@@ -692,7 +696,7 @@ function explanation(r) {
     r.finding?.rationale ||
     r.finding?.causal_chain?.[0] ||
     r.cause ||
-    { pass: '验证通过，作为对照样本', wait: '等待 Claude Code 分析', running: '评测中' }[cat(r)] ||
+    { pass: '验证通过，作为对照样本', wait: '等待模型分析', running: '评测中' }[cat(r)] ||
     '暂无归因'
   );
 }
@@ -827,6 +831,18 @@ function detail(r) {
 }
 function start() {
   const n = count('wait');
+  let harness = board.refresh?.harness || 'claude';
+  const engine = () => harnesses.find(([id]) => id === harness)[1];
+  const summary = h('span', '');
+  const hint = small('');
+  const describe = () => {
+    summary.textContent =
+      (n ? '将调用 ' + engine() + ' 归因本组全部 ' + n + ' 条待分析记录。' : '本组已无待分析记录，可单独探索错误模式。') +
+      '将消耗工作台上 ' + engine() + ' 的订阅额度。筛选仅影响显示。';
+    hint.textContent =
+      '探索会额外调用 ' + engine() + '。选取成功和失败样本较充足的一份作业探索一轮，再将检测器应用到其他作业。';
+  };
+  describe();
   const checkbox = h('input', '');
   checkbox.type = 'checkbox';
   checkbox.checked = canDiscover();
@@ -843,6 +859,7 @@ function start() {
           signature: board.signature,
           profiles: profileIds(),
           discover: checkbox.checked,
+          harness,
         });
         modal.close();
         render();
@@ -859,11 +876,16 @@ function start() {
     div(
       'pad stack',
       h('h3', '', board.suite + ' · ' + board.model),
-      div(
-        'note',
-        (n ? '将调用 Claude Code 归因本组全部 ' + n + ' 条待分析记录。' : '本组已无待分析记录，可单独探索错误模式。') +
-          '将消耗工作台的订阅额度。筛选仅影响显示。',
+      h(
+        'label',
+        'stack',
+        '分析引擎',
+        menu('分析引擎', harnesses, harness, (id) => {
+          harness = id;
+          describe();
+        }),
       ),
+      div('note', summary),
       h('p', 'muted', '通过、明确环境故障、待复核及已有归因不重复调用模型归因。'),
       h(
         'label',
@@ -871,7 +893,7 @@ function start() {
         checkbox,
         '探索错误模式并扫描 ' + board.trials.filter((r) => r.scannable).length + ' 条 Trace',
       ),
-      small('探索会额外调用 Claude Code。选取成功和失败样本较充足的一份作业探索一轮，再将检测器应用到其他作业。'),
+      hint,
       error,
       div(
         'flex',
