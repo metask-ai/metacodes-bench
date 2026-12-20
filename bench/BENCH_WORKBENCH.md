@@ -1847,9 +1847,11 @@ treated as stale.
 
 The workbench opens on Profiles. Open one to see its frozen MetaCodes version,
 latest results and submitted jobs. A profile's per-suite scores come from one
-day's runs only, the newest day with results for that suite, in the schedule's
-timezone; earlier days are listed under them and are not mixed in. A run that
-resumes or reruns an item's current round counts on the day that round started.
+day's runs only, the newest day with valid results for that suite, in the
+schedule's timezone; earlier days are listed under them and are not mixed in.
+A day whose results for a suite are all invalid has no score and is not
+listed. A run that resumes or reruns an item's current round counts on the day
+that round started.
 Select profiles in the list to compare
 their summaries and choose results from the same suite for a task comparison.
 System settings (系统配置) contains the database, model providers and Metask login.
