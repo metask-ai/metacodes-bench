@@ -25,12 +25,22 @@ def subscription_env(base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     return {name: value for name, value in source.items() if name not in API_KEY_VARIABLES}
 
 
-def use_subscription(settings, harness: str):
+def subscription_settings(harness: str):
+    """AutoFA settings that run `harness` on its signed-in subscription. AutoFA rereads
+    its config file during a run, so the Codex login route is saved there."""
+    import tomlkit
+    from autofa.config import ensure_default_config, load_config
+
     if harness not in HARNESSES:
         raise ValueError(f"未知的分析引擎：{harness}（可选 {'、'.join(HARNESSES)}）")
+    path = ensure_default_config(require_harness=False)
+    document = tomlkit.parse(path.read_text(encoding="utf-8"))
+    if document.get("codex_auth") != "login":
+        document["codex_auth"] = "login"
+        path.write_text(tomlkit.dumps(document), encoding="utf-8")
+    settings = load_config()
     settings.harness = harness
     settings.behavior_judge_harness = harness
-    settings.codex_auth = "login"
     return settings
 
 

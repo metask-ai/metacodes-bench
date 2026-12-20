@@ -119,11 +119,9 @@ def write_classifications(directory: Path, job_dir: Path, trials: List[str]) -> 
 
 
 def run_autofa(config: Path, harness: str) -> int:
-    from autofa.config import load_config
     from autofa.run_spec import load_autofa_config
     from autofa.taxonomy.cli import run_taxonomy_workflow
-    settings = runner.use_subscription(load_config(), harness)
-    return run_taxonomy_workflow(load_autofa_config(config, settings))
+    return run_taxonomy_workflow(load_autofa_config(config, runner.subscription_settings(harness)))
 
 
 def prepare(args, root: Path, store, jobs_dir: Path) -> Path:

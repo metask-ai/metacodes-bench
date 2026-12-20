@@ -35,14 +35,12 @@ def run_config(job_dir: Path, rounds: int, harness: str) -> Dict[str, Any]:
 def explore(job_dir: Path, rounds: int, workers: int, harness: str):
     """Run AutoFA discovery over an exported job and return its AutoFA run."""
     from autofa.cli import run_autofa
-    from autofa.config import ensure_default_config, load_config
     from autofa.run_spec import load_autofa_config
 
     config = job_dir.parent / "discover.yaml"
     config.write_text(yaml.safe_dump(run_config(job_dir, rounds, harness)), encoding="utf-8")
     with mock.patch.dict(os.environ, runner.subscription_env(), clear=True):
-        ensure_default_config()
-        settings = runner.use_subscription(load_config(), harness)
+        settings = runner.subscription_settings(harness)
         # AutoFA's default demands a detector LLM endpoint at startup, and the run
         # config can only raise that demand; the subscription route has none.
         settings.require_llm_detectors = False
