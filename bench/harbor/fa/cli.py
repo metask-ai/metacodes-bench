@@ -19,6 +19,9 @@ def build_parser() -> argparse.ArgumentParser:
         command = commands.add_parser(mode)
         add_selection(command)
         command.add_argument("--workers", type=int, default=1)
+        if mode != "detect":
+            command.add_argument("--harness", choices=runner.HARNESSES, default="claude",
+                                 help="用哪个本机已登录的订阅分析：claude（Claude Code）或 codex（Codex）")
         if mode == "discover":
             command.add_argument("--rounds", type=int, default=3, help="探索员最多探索几轮；轮数越多，消耗的订阅额度越多")
         if mode == "detect":

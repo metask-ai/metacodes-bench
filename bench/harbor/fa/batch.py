@@ -30,12 +30,12 @@ def materialize(store, out, job, rows):
     return {"dir": directory, "tasks": tasks, "trials": trials}
 
 
-def classify_job(store, root, job, rows):
+def classify_job(store, root, job, rows, harness):
     directory = runner.results_dir(root, "classify", job)
     try:
         exported = materialize(store, directory / "input", job, rows)
         classify.update(directory, tasks=exported["tasks"], trials=exported["trials"])
-        if classify.run_prepared(directory, job, 2) != 0:
+        if classify.run_prepared(directory, job, 2, harness) != 0:
             return False
         with (directory / "classifications.jsonl").open(encoding="utf-8") as result:
             if sum(1 for line in result if line.strip()) != len(rows):
@@ -50,12 +50,13 @@ def classify_job(store, root, job, rows):
 def execute(store, root, plan, progress):
     failures = []
     jobs = plan["jobs"]
+    harness = plan["harness"]
     pending = {job: [r for r in rows if r["code"] == "wait"] for job, rows in jobs.items()}
     pending = {job: rows for job, rows in pending.items() if rows}
     for i, (job, rows) in enumerate(pending.items(), 1):
-        progress(f"Claude Code 归因 · 作业 {i}/{len(pending)}")
+        progress(f"{runner.HARNESSES[harness]} 归因 · 作业 {i}/{len(pending)}")
         try:
-            if not classify_job(store, root, job, rows):
+            if not classify_job(store, root, job, rows, harness):
                 failures.append(job)
         except Exception:
             traceback.print_exc()
@@ -73,7 +74,7 @@ def execute(store, root, plan, progress):
             with tempfile.TemporaryDirectory(prefix="bench-fa-") as temp:
                 exported = materialize(store, Path(temp), job, jobs[job])
                 if source is None:
-                    directory = discover.run_discovery(root, job, exported, None, 1, 2)
+                    directory = discover.run_discovery(root, job, exported, None, 1, 2, harness)
                     source = read(directory / "analysis.json")
                     if not read(directory / "detectors.json"):
                         raise ValueError("未生成检测器")
@@ -108,7 +109,7 @@ def main(config, batch):
         state.update(running=False, stage="分析结束")
         atomic_json(path, state)
     except BaseException:
-        state.update(running=False, error="分析中断，请检查 Claude Code 登录、依赖和批次日志")
+        state.update(running=False, error="分析中断，请检查分析引擎的登录、依赖和批次日志")
         atomic_json(path, state)
         raise
     finally:

@@ -1,7 +1,7 @@
 """The exploration route. `fa discover` has AutoFA's explorer session write
 detectors from a job's passing and failing trials, scores them on every trial
 and has its independent judge review what they flag. `fa detect` reruns the
-detectors of a finished discover analysis on another job without calling Claude."""
+detectors of a finished discover analysis on another job without calling a model."""
 from __future__ import annotations
 
 import json
@@ -22,27 +22,27 @@ from bench.harbor.fa import runner
 RATINGS = ("OUTSTANDING", "GOOD", "OK", "WEAK")
 
 
-def run_config(job_dir: Path, rounds: int) -> Dict[str, Any]:
+def run_config(job_dir: Path, rounds: int, harness: str) -> Dict[str, Any]:
     return {
         "version": 2,
         "source": {"local_folder": str(job_dir)},
-        "config": {"harness": "claude", "analysis_focus": "both", "optimization": "recall",
+        "config": {"harness": harness, "analysis_focus": "both", "optimization": "recall",
                    "min_failure_modes": 0, "max_rounds": rounds, "top_x": 5, "default_eval_limit": 5000},
         "execution": {"publish": False, "require_llm_detectors": False},
     }
 
 
-def explore(job_dir: Path, rounds: int, workers: int):
+def explore(job_dir: Path, rounds: int, workers: int, harness: str):
     """Run AutoFA discovery over an exported job and return its AutoFA run."""
     from autofa.cli import run_autofa
     from autofa.config import ensure_default_config, load_config
     from autofa.run_spec import load_autofa_config
 
     config = job_dir.parent / "discover.yaml"
-    config.write_text(yaml.safe_dump(run_config(job_dir, rounds)), encoding="utf-8")
-    with mock.patch.dict(os.environ, runner.claude_env(), clear=True):
+    config.write_text(yaml.safe_dump(run_config(job_dir, rounds, harness)), encoding="utf-8")
+    with mock.patch.dict(os.environ, runner.subscription_env(), clear=True):
         ensure_default_config()
-        settings = load_config()
+        settings = runner.use_subscription(load_config(), harness)
         # AutoFA's default demands a detector LLM endpoint at startup, and the run
         # config can only raise that demand; the subscription route has none.
         settings.require_llm_detectors = False
@@ -198,18 +198,18 @@ def discover(args, root: Path, store, jobs_dir: Path) -> int:
     with tempfile.TemporaryDirectory(prefix="bench-fa-") as temp:
         exported = runner.export_trials(args.job, args.group, args.task, args.limit,
                                         store=store, jobs_dir=jobs_dir, out=Path(temp))
-        run_discovery(root, args.job, exported, args.group, args.rounds, args.workers)
+        run_discovery(root, args.job, exported, args.group, args.rounds, args.workers, args.harness)
     return 0
 
 
-def run_discovery(root, job, exported, group, rounds, workers):
+def run_discovery(root, job, exported, group, rounds, workers, harness):
     from autofa.mcp.runtime import load_runtime_from_run
 
-    print(f"已导出 {len(exported['trials'])} 个 trial（{len(exported['tasks'])} 道任务），开始探索（最多 {rounds} 轮）")
+    print(f"已导出 {len(exported['trials'])} 个 trial（{len(exported['tasks'])} 道任务），用 {runner.HARNESSES[harness]} 探索（最多 {rounds} 轮）")
     directory = runner.results_dir(root, "discover", job, group=group,
-                                   tasks=exported["tasks"], trials=exported["trials"])
+                                   tasks=exported["tasks"], trials=exported["trials"], harness=harness)
     with recorded(directory) as record:
-        run = explore(exported["dir"], rounds, workers)
+        run = explore(exported["dir"], rounds, workers, harness)
         run_dir = run.run_dir()
         record["autofa_run_dir"] = str(run_dir)
         hits, trials = scan(load_runtime_from_run(run), trial_tasks(exported["dir"]))

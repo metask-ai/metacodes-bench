@@ -92,13 +92,18 @@ class FaBoardTest(unittest.TestCase):
     def test_batch_classifies_only_pending_and_scans_existing_labels_and_passes(self, popen):
         popen.return_value.poll.return_value = None
         request = {"signature": self.board.matrix()["signature"], "discover": True}
+        with self.assertRaisesRegex(ValueError, "未知的分析引擎"):
+            self.board.start(request)
+        request["harness"] = "codex"
         state = self.board.start(request)
+        self.assertEqual(state["harness"], "codex")
         with self.assertRaisesRegex(ValueError, "已有分析"):
             self.board.start(request)
         popen.assert_called_once()
         plan = fa_board.read(self.root / "fa" / "batches" / state["id"] / "plan.json")
         self.assertEqual(set(plan["jobs"]), {"codex", "pi", "metacodes"})
         self.assertEqual(len(plan["jobs"]["codex"]), 1)
+        self.assertEqual(plan["harness"], "codex")
         atomic_json(self.root / "analysis.json", {"autofa_run_dir": str(self.root)})
         atomic_json(self.root / "detectors.json", [{"name": "pattern"}])
         with mock.patch.object(batch, "classify_job", return_value=False) as classify_job, \
@@ -106,16 +111,33 @@ class FaBoardTest(unittest.TestCase):
                 mock.patch.object(discover, "run_discovery", return_value=self.root) as explore, \
                 mock.patch.object(discover, "run_detection") as detect:
             self.assertEqual(batch.execute(None, self.root, plan, lambda stage: None), ["codex"])
-            classify_job.assert_called_once_with(None, self.root, "codex", plan["jobs"]["codex"])
-            explore.assert_called_once()
+            classify_job.assert_called_once_with(None, self.root, "codex", plan["jobs"]["codex"], "codex")
+            self.assertEqual(explore.call_args.args[-1], "codex")
             self.assertEqual(detect.call_count, 2)
 
 
 class FaRunnerTest(unittest.TestCase):
-    def test_claude_env_drops_api_keys(self):
-        env = runner.claude_env({"PATH": "/bin", "ANTHROPIC_API_KEY": "a", "CLAUDE_CODE_API_KEY": "b",
-                                 "CLAUDE_API_KEY": "c"})
+    def test_subscription_env_drops_api_keys(self):
+        env = runner.subscription_env({"PATH": "/bin", "ANTHROPIC_API_KEY": "a", "CLAUDE_CODE_API_KEY": "b",
+                                       "CLAUDE_API_KEY": "c", "OPENAI_API_KEY": "d", "CODEX_API_KEY": "e"})
         self.assertEqual(env, {"PATH": "/bin"})
+
+    @unittest.skipUnless(POSIX, "AutoFA 的配置加载器依赖 fcntl")
+    def test_subscription_switches_a_claude_profile_to_the_codex_login(self):
+        from autofa.config import ensure_default_config, load_config
+        from autofa.harness.settings import behavior_judge_settings, harness_model, validate_harness_settings
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"AUTOFA_HOME": temp}):
+            ensure_default_config(require_harness=False)
+            settings = load_config()
+        settings.harness, settings.model = "claude", "claude-opus-5-5"
+        settings.behavior_judge_model, settings.behavior_judge_thinking = "claude-sonnet-5-5", "adaptive"
+        runner.use_subscription(settings, "codex")
+        validate_harness_settings(settings)
+        judge = behavior_judge_settings(settings)
+        self.assertEqual((judge["harness"], judge["model"], judge["endpoint"]), ("codex", "gpt-6.1-sol", None))
+        self.assertEqual(harness_model(settings.harness, settings.model, cfg=settings), "gpt-6-astra")
+        with self.assertRaisesRegex(ValueError, "未知的分析引擎"):
+            runner.use_subscription(settings, "pi")
 
     def test_results_dir_writes_initial_analysis(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -227,10 +249,10 @@ class FaDiscoverTest(unittest.TestCase):
             job_dir = Path(temp).resolve() / "job"
             job_dir.mkdir()
             config = Path(temp) / "discover.yaml"
-            config.write_text(yaml.safe_dump(discover.run_config(job_dir, 2)), encoding="utf-8")
+            config.write_text(yaml.safe_dump(discover.run_config(job_dir, 2, "codex")), encoding="utf-8")
             spec = load_run_spec(config)
         self.assertEqual((spec.source.local_folder, spec.config.harness, spec.config.max_rounds, spec.config.model),
-                         (job_dir, "claude", 2, None))
+                         (job_dir, "codex", 2, None))
         self.assertEqual((spec.execution.publish, spec.execution.require_llm_detectors), (False, False))
 
     def test_source_analysis_is_the_named_or_latest_finished_discover(self):
@@ -313,7 +335,8 @@ class FaDiscoverTest(unittest.TestCase):
     def test_cli_options(self):
         parser = cli.build_parser()
         explore = parser.parse_args(["discover", "--job", "job", "--group", "flaky"])
-        self.assertEqual((explore.rounds, explore.workers, explore.group), (3, 1, "flaky"))
+        self.assertEqual((explore.rounds, explore.workers, explore.group, explore.harness), (3, 1, "flaky", "claude"))
+        self.assertEqual(parser.parse_args(["discover", "--job", "job", "--harness", "codex"]).harness, "codex")
         self.assertEqual(parser.parse_args(["detect", "--job", "job"]).source, None)
         self.assertEqual(parser.parse_args(["detect", "--job", "job", "--from", "discover-job-1"]).source, "discover-job-1")
 
@@ -380,9 +403,10 @@ class FaClassifyTest(unittest.TestCase):
             self.assertEqual((row["task"], row["code"], row["critical_step"]), ("cad", "RSN-UAI", 8))
 
     def test_autofa_config_runs_agentic_first_pass_only(self):
-        config = classify.autofa_config(Path("/in/job"), Path("/out"), 3, 1)
+        config = classify.autofa_config(Path("/in/job"), Path("/out"), 3, 1, "codex")
         run = config["taxonomy"]["runs"][0]
         self.assertEqual((run["first_pass"], run["second_pass"]), ("agentic", "off"))
+        self.assertEqual((run["judges"][0]["name"], run["judges"][0]["harness"]), ("codex-agentic-v1", "codex"))
         self.assertEqual((config["selection"]["per_run"], run["judges"][0]["workers"]), (3, 1))
         self.assertEqual(cli.build_parser().parse_args(["classify", "--job", "job"]).limit, 20)
 

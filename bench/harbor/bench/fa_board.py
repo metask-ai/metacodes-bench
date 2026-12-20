@@ -15,6 +15,7 @@ from bench.harbor.store import ingest
 
 TRIAL_FIELDS = ("task", "job", "trial", "attempt_number", "status", "cause", "turns", "tool_calls")
 AGENTS = ("claude-code", "codex", "pi", "metacodes")
+HARNESSES = {"claude": "Claude Code", "codex": "Codex"}
 PROVIDER_OUTAGES = {
     "provider:rate_limit",
     "provider:overloaded",
@@ -335,6 +336,9 @@ class Board:
             if board["blocked"]:
                 raise ValueError(board["blocked"])
             discover = payload.get("discover") is True
+            harness = payload.get("harness")
+            if harness not in HARNESSES:
+                raise ValueError("未知的分析引擎")
             jobs = defaultdict(list)
             for row in board["trials"]:
                 if row["code"] == "wait" or (discover and row["scannable"]):
@@ -343,13 +347,14 @@ class Board:
                 raise ValueError("没有待分析的失败 Trace")
             batch = uuid.uuid4().hex
             plan = self.root / "batches" / batch / "plan.json"
-            atomic_json(plan, {"jobs": jobs, "discover": discover})
+            atomic_json(plan, {"jobs": jobs, "discover": discover, "harness": harness})
             state = {
                 "id": batch,
                 "running": True,
                 "stage": "准备分析",
                 "suite": board["suite"],
                 "model": board["model"],
+                "harness": harness,
             }
             atomic_json(self.root / "batch.json", state)
             with (plan.parent / "worker.log").open("wb") as log:

@@ -1,5 +1,5 @@
-"""Shared plumbing for the `metacodes-bench fa` analyses: the Claude
-subprocess environment, the result directory and the trials to analyse."""
+"""Shared plumbing for the `metacodes-bench fa` analyses: the subscription
+harness and its environment, the result directory and the trials to analyse."""
 from __future__ import annotations
 
 import datetime as dt
@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from bench.harbor.bench.fa_board import HARNESSES
 from bench.harbor.bench.runner import atomic_json
 from bench.harbor.bench.workbench import open_local
 from bench.harbor.store import export
@@ -16,12 +17,21 @@ from bench.harbor.store.backend import Store
 SCHEMA = "bench-fa-v1"
 MODES = ("discover", "detect", "classify")
 GROUPS = ("flaky", "others_pass", "none_pass", "no_run")
-API_KEY_VARIABLES = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_API_KEY", "CLAUDE_API_KEY")
+API_KEY_VARIABLES = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_API_KEY", "CLAUDE_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY")
 
 
-def claude_env(base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+def subscription_env(base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     source = os.environ if base is None else base
     return {name: value for name, value in source.items() if name not in API_KEY_VARIABLES}
+
+
+def use_subscription(settings, harness: str):
+    if harness not in HARNESSES:
+        raise ValueError(f"未知的分析引擎：{harness}（可选 {'、'.join(HARNESSES)}）")
+    settings.harness = harness
+    settings.behavior_judge_harness = harness
+    settings.codex_auth = "login"
+    return settings
 
 
 def use_autofa_home(state_dir: Path) -> Path:
@@ -35,7 +45,7 @@ def utc_now() -> dt.datetime:
 
 
 def results_dir(state_dir: Path, mode: str, job: str, *, group: Optional[str] = None,
-                tasks: Sequence[str] = (), trials: Sequence[str] = ()) -> Path:
+                tasks: Sequence[str] = (), trials: Sequence[str] = (), harness: Optional[str] = None) -> Path:
     if mode not in MODES:
         raise ValueError(f"未知的分析模式：{mode}")
     started = utc_now()
@@ -44,7 +54,7 @@ def results_dir(state_dir: Path, mode: str, job: str, *, group: Optional[str] = 
     directory.mkdir(parents=True, exist_ok=False)
     atomic_json(directory / "analysis.json", {
         "schema": SCHEMA, "id": analysis_id, "mode": mode, "job": job, "group": group,
-        "tasks": list(tasks), "trials": list(trials), "status": "running",
+        "tasks": list(tasks), "trials": list(trials), "harness": harness, "status": "running",
         "started_at": started.isoformat(), "finished_at": None, "error": None, "autofa_run_dir": None,
     })
     return directory
