@@ -87,7 +87,7 @@ BLOB_HOSTS = re.compile(r"^(production\.cloud(flare|front)\.docker\.com"
                         r"|pkg-containers\.githubusercontent\.com|cdn[0-9]*\.quay\.io)$")
 BLOB_DIGEST = re.compile(r"sha256[:/](?:[0-9a-f]{2}/)?([0-9a-f]{64})(?:/|$)")
 SIGNED_HOSTS = re.compile(r"^(release-assets\.githubusercontent\.com|objects\.githubusercontent\.com"
-                          r"|cas-bridge\.xethub\.hf\.co|cdn-lfs[a-z0-9.-]*\.(hf\.co|huggingface\.co))$")
+                          r"|cas-bridge\.xethub\.hf\.co|[a-z0-9.-]+\.cdn\.hf\.co|cdn-lfs[a-z0-9.-]*\.(hf\.co|huggingface\.co))$")
 GIT_ORIGIN = "https://github.com"
 GIT_MIRRORS = "git-mirrors"
 GIT_REFRESH = 300.0
