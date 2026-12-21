@@ -1274,6 +1274,9 @@ class Workbench:
         for item in value["items"]:
             for suite in item.get("shared_tasks", {}):
                 suite_names[suite] = suite_name(suite)
+        planned_tasks = {}
+        for item in value["items"]:
+            planned_tasks.setdefault(item["suite"], set()).update(item.get("tasks") or [])
         latest = {}
         value["by_suite"] = []
         for suite, name in sorted(suite_names.items()):
@@ -1283,11 +1286,14 @@ class Workbench:
                 summary = group_summary({key: group for key, (_, _, group) in scoped.items()})
                 if summary["valid"]:
                     rounds.append({"date": day, "scoped": scoped, "summary": summary})
+            complete = [found for found in rounds
+                        if planned_tasks.get(suite, set()) <= {key[2] for key in found["scoped"]}]
+            headline = (complete or rounds or [None])[0]
             entry = {"suite": suite, "suite_name": name, "summary": group_summary({}), "by_model": [], "rounds": []}
-            for index, found in enumerate(rounds):
+            for found in rounds:
                 scoped = found.pop("scoped")
                 found["by_model"] = model_comparison(scoped)[0]
-                if index == 0:
+                if found is headline:
                     latest.update(scoped)
                     entry.update(date=found["date"], summary=found["summary"], by_model=found["by_model"])
                 else:
