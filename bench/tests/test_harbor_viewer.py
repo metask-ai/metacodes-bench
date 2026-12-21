@@ -507,28 +507,44 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(entry["rounds"], [])
         self.assertEqual(profile["summary"]["valid"], 1)
 
-    def test_profile_suite_score_prefers_the_newest_round_covering_every_planned_task(self):
+    def test_profile_suite_score_takes_the_newest_round_with_enough_valid_tasks(self):
         row = next(r for r in data.job_view(self.library.job_dir("glm-pilot"))["rows"] if r["status"] == "pass")
-        passed = {**row, "task": "a"}
-        failed = {**row, "task": "b", "status": "fail", "reward": 0}
+        tasks = ["a", "b", "c", "d", "e"]
+
+        def rows(passed, failed=(), invalid=()):
+            return ([{**row, "task": t} for t in passed] + [{**row, "task": t, "status": "fail", "reward": 0} for t in failed]
+                    + [{**row, "task": t, "status": "invalid", "reward": None} for t in invalid])
         views = {
-            "full": {"name": "full", "started_at": "2026-12-18T03:00:00+00:00", "rows": [passed, failed]},
-            "probe": {"name": "probe", "started_at": "2026-12-21T03:00:00+00:00", "rows": [passed]},
+            "older": {"started_at": "2026-12-09T12:00:00+00:00", "rows": rows("abcd", invalid="e")},
+            "full": {"started_at": "2026-12-18T12:00:00+00:00", "rows": rows("abc", failed="de")},
+            "probe": {"started_at": "2026-12-21T12:00:00+00:00", "rows": rows("a")},
+            "rerun": {"started_at": "2026-12-21T13:00:00+00:00", "rows": rows("ab")},
         }
-        for view in views.values():
-            view["summary"] = data.summarize(view["rows"])
+        for name, view in views.items():
+            view.update(name=name, summary=data.summarize(view["rows"]))
+        item = {"suite": "suite-a", "model": "m1", "tasks": tasks}
         record = {"id": "p", "items": [
-            {"suite": "suite-a", "model": "m1", "run": "full", "status": "finished", "tasks": ["a", "b"]},
-            {"suite": "suite-a", "model": "m1", "run": "probe", "status": "finished", "tasks": ["a"]},
+            {**item, "run": "full", "previous_runs": ["older"], "status": "finished"},
+            {**item, "tasks": ["a"], "run": "probe", "status": "finished"},
+            {**item, "run": "rerun", "status": "running"},
         ]}
         wb = Workbench(self.library)
         self.addCleanup(wb.close)
-        profile = wb.profile_summary(record, views)
-        [entry] = profile["by_suite"]
-        self.assertEqual(entry["summary"]["valid"], 2)
-        self.assertEqual(entry["summary"]["counts"]["pass"], 1)
-        self.assertEqual([found["summary"]["valid"] for found in entry["rounds"]], [1])
-        self.assertEqual(profile["summary"]["valid"], 2)
+
+        [entry] = wb.profile_summary(record, views)["by_suite"]
+        self.assertEqual((entry["date"], entry["complete"], entry["valid_tasks"], entry["task_count"]), ("2026-12-18", True, 5, 5))
+        self.assertEqual(entry["summary"]["counts"]["pass"], 3)
+        self.assertEqual([(found["date"], found["in_progress"]) for found in entry["rounds"]],
+                         [("2026-12-21", True), ("2026-12-09", False)])
+
+        record["authoritative"] = {"suite-a": {"m1": "older"}}
+        [pinned] = wb.profile_summary(record, views)["by_suite"]
+        self.assertEqual((pinned["date"], pinned["summary"]["counts"]["pass"]), ("2026-12-09", 4))
+
+        record.pop("authoritative")
+        record["items"] = record["items"][1:]
+        [partial] = wb.profile_summary(record, views)["by_suite"]
+        self.assertEqual((partial["date"], partial["complete"], partial["valid_tasks"]), ("2026-12-21", False, 2))
 
     def test_row_heals_legacy_workbuddy_input_tokens_missing_cache(self):
         job = self.root / "workbuddy-legacy"

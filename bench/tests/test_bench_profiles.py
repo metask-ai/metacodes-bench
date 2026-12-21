@@ -416,9 +416,7 @@ class ProfileTest(unittest.TestCase):
         latest, _ = workbench_module.latest_results(record, {'a': view('a', 'pass'), 'b': view('b', 'fail')})
         self.assertEqual(latest[('terminal-bench-2.1', 'm', 'fix-git')][1], 'b')
 
-    def test_results_are_grouped_by_the_day_their_round_started(self):
-        from datetime import timezone
-
+    def test_results_are_grouped_by_round_with_resumed_runs_in_their_round(self):
         def view(name, started, rows):
             return {'name': name, 'started_at': started, 'rows': [{'task': t, 'status': s} for t, s in rows]}
         item = {'suite': 'frontier-harness-eval-1.1', 'model': 'm'}
@@ -432,10 +430,11 @@ class ProfileTest(unittest.TestCase):
             'full': view('full', '2026-12-18T10:40:00+00:00', [('a', 'fail')]),
             'rerun': view('rerun', '2026-12-19T01:00:00+00:00', [('c', 'pass')]),
         }
-        days = workbench_module.results_by_day(record, views, timezone.utc)
-        self.assertEqual(list(days), ['2026-12-18', '2026-12-17', '2026-12-16'])
-        self.assertEqual({key[2]: entry[1] for key, entry in days['2026-12-18'].items()}, {'a': 'full', 'c': 'rerun'})
-        self.assertEqual({key[2]: entry[1] for key, entry in days['2026-12-17'].items()}, {'a': 'old', 'b': 'old'})
+        rounds = workbench_module.profile_rounds(record, views)
+        self.assertEqual([found['runs'] for found in rounds], [['full', 'rerun'], ['old'], ['older']])
+        self.assertEqual([found['in_progress'] for found in rounds], [True, False, False])
+        self.assertEqual({key[2]: entry[1] for key, entry in rounds[0]['latest'].items()}, {'a': 'full', 'c': 'rerun'})
+        self.assertEqual({key[2]: entry[1] for key, entry in rounds[1]['latest'].items()}, {'a': 'old', 'b': 'old'})
 
     def test_authoritative_evaluation_overrides_profile_stats_tasks_and_clears_on_delete(self):
         first = self.wait_profile(self.client.request('api/profiles/run', self.request())['id'])
@@ -468,8 +467,8 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(default_tasks[('terminal-bench-2.1', 'fix-git')]['first_status'], 'fail')
         self.assertEqual(default_tasks[('terminal-bench-2.1', 'fix-git')]['history'], [run1_tb21])
         self.assertEqual(default_tasks[('terminal-bench-2.1', 'extra-task')]['job'], run1_tb21)
-        self.assertEqual(default_view['summary']['counts']['pass'], 2)
-        self.assertEqual(default_view['summary']['counts']['fail'], 1)
+        self.assertEqual(default_view['summary']['counts']['pass'], 3)
+        self.assertEqual(default_view['summary']['counts']['fail'], 0)
 
         pinned1 = self.client.request('api/profile/authoritative', {
             'id': pid, 'suite': 'terminal-bench-2.1', 'model': 'tokenjoy/test-model', 'run': run1_tb21,
@@ -510,7 +509,7 @@ class ProfileTest(unittest.TestCase):
         })
         self.assertEqual(cleared['authoritative'], {})
         reverted = self.client.request('api/profile?id=' + pid)
-        self.assertEqual((reverted['summary']['counts']['pass'], reverted['summary']['counts']['fail']), (2, 1))
+        self.assertEqual((reverted['summary']['counts']['pass'], reverted['summary']['counts']['fail']), (3, 0))
 
         self.client.request('api/profile/authoritative', {
             'id': pid, 'suite': 'terminal-bench-2.1', 'model': 'tokenjoy/test-model', 'run': run2_tb21,

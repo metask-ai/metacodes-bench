@@ -117,13 +117,14 @@ def _overview_profile(profile):
 
     def scores(group):
         return {"summary": score(group["summary"]),
-                "by_model": [{"model": m["model"], "summary": score(m["summary"])} for m in group["by_model"]]}
+                "by_model": [{**_fields(m, "model", "date", "complete", "valid_tasks"), "summary": score(m["summary"])}
+                             for m in group["by_model"]]}
 
     card = _queue_profile(profile)
     card.update(_fields(profile, "progress", "last_run_at", "authoritative"))
     card.update(scores(profile))
-    card["by_suite"] = [{**_fields(s, "suite", "suite_name", "date"), **scores(s),
-                         "rounds": [{"date": r["date"], **scores(r)} for r in s.get("rounds") or []]}
+    card["by_suite"] = [{**_fields(s, "suite", "suite_name", "date", "task_count", "complete", "valid_tasks"), **scores(s),
+                         "rounds": [{**_fields(r, "date", "in_progress"), **scores(r)} for r in s.get("rounds") or []]}
                         for s in profile["by_suite"]]
     for item, source in zip(card["items"], profile["items"]):
         item.update(_fields(source, "submission", "suite", "suite_name", "model", "run", "previous_runs",
@@ -471,26 +472,95 @@ def _item_job(item, views):
     }
 
 
-def _run_day(view, tz):
-    started = schedule.parse_utc(view.get("started_at"))
+def _day(started_at, tz):
+    started = schedule.parse_utc(started_at)
     return started.astimezone(tz).strftime("%Y-%m-%d") if started else ""
 
 
-def run_days(record, views, tz):
-    days = {}
-    for item in record.get("items") or []:
+def profile_rounds(record, views):
+    """Each evaluation round of a profile, newest first: an item's current
+    round (its run plus the runs that resumed or reran it), and each of its
+    earlier runs on its own."""
+    rounds = []
+    for item_pos, item in enumerate(record.get("items") or []):
+        names = item_runs(item)
+        order = {name: _run_order_key(item, name, item_pos, run_pos, views) for run_pos, name in enumerate(names)}
         current = [name for name in current_runs(item) if name in views]
-        round_day = min((_run_day(views[name], tz) for name in current), default="")
-        for name in item_runs(item):
-            if name in views:
-                days[name] = round_day if name in current else _run_day(views[name], tz)
-    return days
+        earlier = [[name] for name in names if name in views and name not in current]
+        for group in earlier + ([current] if current else []):
+            rounds.append({
+                "runs": group,
+                "order": max(order[name] for name in group),
+                "started_at": min(views[name].get("started_at") or "" for name in group),
+                "in_progress": group is current and item["status"] in ("pending", "running"),
+                "latest": latest_results(record, {name: views[name] for name in group})[0],
+            })
+    return sorted(rounds, key=lambda found: found["order"], reverse=True)
 
 
-def results_by_day(record, views, tz):
-    days = run_days(record, views, tz)
-    return {day: latest_results(record, {name: views[name] for name, d in days.items() if d == day})[0]
-            for day in sorted(set(days.values()), reverse=True)}
+def valid_task_count(scoped):
+    def has_valid(group):
+        if isinstance(group, dict):
+            return (group.get("valid") or 0) > 0
+        return any(row["status"] in data.VALID for row in group)
+    return sum(1 for _, _, group in scoped.values() if has_valid(group))
+
+
+def suite_task_total(suite, planned):
+    try:
+        return _suite_task_count(suite)
+    except KeyError:
+        return len(planned)
+
+
+def suite_score(suite, name, task_count, rounds, pinned, tz):
+    """A suite's score on a profile card, chosen per model: the round marked
+    authoritative, else the newest finished round with valid results for at
+    least RANKED_COVERAGE of the suite's tasks, else the round with the most
+    such tasks. Other qualifying rounds and the round in progress are listed."""
+    needed = RANKED_COVERAGE * task_count
+    chosen, listed = [], []
+    models = sorted({key[1] for found in rounds for key in found["latest"] if key[0] == suite})
+    for model in models:
+        candidates = []
+        for found in rounds:
+            scoped = {key: result for key, result in found["latest"].items() if key[:2] == (suite, model)}
+            summary = group_summary({key: group for key, (_, _, group) in scoped.items()})
+            if not summary["valid"]:
+                continue
+            valid_tasks = valid_task_count(scoped)
+            candidates.append({
+                "model": model, "runs": found["runs"], "order": found["order"], "started_at": found["started_at"],
+                "date": _day(found["started_at"], tz), "in_progress": found["in_progress"],
+                "complete": not found["in_progress"] and valid_tasks >= needed,
+                "valid_tasks": valid_tasks, "scoped": scoped, "summary": summary,
+            })
+        headline = (next((c for c in candidates if pinned.get((suite, model)) in c["runs"]), None)
+                    or next((c for c in candidates if c["complete"]), None)
+                    or max(candidates, key=lambda c: (c["valid_tasks"], c["order"]), default=None))
+        if headline is None:
+            continue
+        chosen.append(headline)
+        listed += [c for c in candidates if c is not headline and (c["complete"] or c["in_progress"])]
+
+    def model_score(found):
+        return {**model_comparison(found["scoped"])[0][0],
+                "date": found["date"], "complete": found["complete"], "valid_tasks": found["valid_tasks"]}
+
+    scoped = {key: result for found in chosen for key, result in found["scoped"].items()}
+    entry = {
+        "suite": suite, "suite_name": name, "task_count": task_count,
+        "summary": group_summary({key: group for key, (_, _, group) in scoped.items()}),
+        "by_model": [model_score(found) for found in chosen],
+        "rounds": [{"date": found["date"], "in_progress": found["in_progress"], "summary": found["summary"],
+                    "by_model": [model_score(found)]}
+                   for found in sorted(listed, key=lambda c: c["order"], reverse=True)],
+    }
+    if chosen:
+        entry.update(date=max(found["date"] for found in chosen),
+                     complete=all(found["complete"] for found in chosen),
+                     valid_tasks=sum(found["valid_tasks"] for found in chosen))
+    return entry, scoped
 
 
 def latest_results(record, views):
@@ -1269,7 +1339,9 @@ class Workbench:
                 if waiting:
                     done += job["summary"]["trials"] - job["summary"]["counts"]["running"]
                 item["job"] = job
-        by_day = results_by_day(record, views, self.results_timezone())
+        rounds = profile_rounds(record, views)
+        tz = self.results_timezone()
+        pinned = authoritative_map(record)
         suite_names = {item["suite"]: item.get("suite_name") or item["suite"] for item in value["items"]}
         for item in value["items"]:
             for suite in item.get("shared_tasks", {}):
@@ -1280,24 +1352,9 @@ class Workbench:
         latest = {}
         value["by_suite"] = []
         for suite, name in sorted(suite_names.items()):
-            rounds = []
-            for day, day_latest in by_day.items():
-                scoped = {key: result for key, result in day_latest.items() if key[0] == suite}
-                summary = group_summary({key: group for key, (_, _, group) in scoped.items()})
-                if summary["valid"]:
-                    rounds.append({"date": day, "scoped": scoped, "summary": summary})
-            complete = [found for found in rounds
-                        if planned_tasks.get(suite, set()) <= {key[2] for key in found["scoped"]}]
-            headline = (complete or rounds or [None])[0]
-            entry = {"suite": suite, "suite_name": name, "summary": group_summary({}), "by_model": [], "rounds": []}
-            for found in rounds:
-                scoped = found.pop("scoped")
-                found["by_model"] = model_comparison(scoped)[0]
-                if found is headline:
-                    latest.update(scoped)
-                    entry.update(date=found["date"], summary=found["summary"], by_model=found["by_model"])
-                else:
-                    entry["rounds"].append(found)
+            task_count = suite_task_total(suite, planned_tasks.get(suite, set()))
+            entry, scoped = suite_score(suite, name, task_count, rounds, pinned, tz)
+            latest.update(scoped)
             value["by_suite"].append(entry)
         distinct = distinct_results(latest)
         value["summary"] = group_summary({key: group for key, (_, _, group) in distinct.items()})
