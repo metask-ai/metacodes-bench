@@ -73,7 +73,7 @@ def classify(own: Sequence[Dict[str, Any]], others: Sequence[Dict[str, Any]]) ->
 
 
 def _cell(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {key: row.get(key) for key in ("trial", "status", "cause", "tests", "attempt_number", "stop_reason")}
+    return {key: row.get(key) for key in ("trial", "status", "cause", "reward", "exception", "tests", "attempt_number", "stop_reason")}
 
 
 def triage(jobs: List[Dict[str, Any]], primary: Optional[str] = None) -> Dict[str, Any]:

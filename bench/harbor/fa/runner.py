@@ -70,29 +70,48 @@ def results_dir(state_dir: Path, mode: str, job: str, *, group: Optional[str] = 
     return directory
 
 
+def autofa_skip_reason(cell: Dict[str, Any]) -> Optional[str]:
+    reward = cell.get("reward")
+    if cell.get("exception"):
+        return f"Harbor 记录了异常 {cell['exception']}"
+    if isinstance(reward, bool) or not isinstance(reward, (int, float)):
+        return "没有得分"
+    if reward > 0:
+        return f"得分 {reward:g}"
+    return None
+
+
 def select_trials(job_view: Dict[str, Any], group: Optional[str], tasks: Sequence[str],
-                  limit: Optional[int], failed_only: bool = False) -> Dict[str, List[str]]:
+                  limit: Optional[int], autofa_failures: bool = False) -> Dict[str, Any]:
     wanted = set(tasks)
     chosen_tasks: List[str] = []
     chosen_trials: List[str] = []
+    skipped: List[Dict[str, str]] = []
     for entry in job_view["groups"]:
         if group and entry["kind"] != group:
             continue
         for task in entry["tasks"]:
             if wanted and task["task"] not in wanted:
                 continue
-            trials = [cell["trial"] for cell in task["cells"][0]
-                      if cell.get("trial") and not (failed_only and cell.get("status") == "pass")]
+            trials = []
+            for cell in task["cells"][0]:
+                if not cell.get("trial") or (autofa_failures and cell.get("status") in ("pass", "running")):
+                    continue
+                reason = autofa_skip_reason(cell) if autofa_failures else None
+                if reason:
+                    skipped.append({"trial": cell["trial"], "reason": reason})
+                else:
+                    trials.append(cell["trial"])
             if limit is not None:
                 trials = trials[:max(0, limit - len(chosen_trials))]
             if trials:
                 chosen_tasks.append(task["task"])
                 chosen_trials.extend(trials)
-    return {"tasks": chosen_tasks, "trials": chosen_trials}
+    return {"tasks": chosen_tasks, "trials": chosen_trials, "skipped": skipped}
 
 
 def export_trials(job: str, group: Optional[str], tasks: Sequence[str], limit: Optional[int], *,
-                  store, jobs_dir: Path, out: Path, failed_only: bool = False) -> Dict[str, Any]:
+                  store, jobs_dir: Path, out: Path, autofa_failures: bool = False) -> Dict[str, Any]:
     if group is not None and group not in GROUPS:
         raise ValueError(f"未知的分组：{group}（可选 {'、'.join(GROUPS)}）")
     workbench = open_local(store, jobs_dir)
@@ -102,7 +121,7 @@ def export_trials(job: str, group: Optional[str], tasks: Sequence[str], limit: O
         workbench.close()
     if view is None:
         raise ValueError(f"没有这个作业：{job}")
-    selection = select_trials(view, group, tasks, limit, failed_only)
+    selection = select_trials(view, group, tasks, limit, autofa_failures)
     if not selection["trials"]:
         raise ValueError(f"{job} 中没有符合条件的 trial")
     with closing(Store(store)) as opened:

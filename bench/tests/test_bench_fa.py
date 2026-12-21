@@ -19,15 +19,18 @@ CUT_OFF = "run_cut_off_with_deliverable_unfinished"
 REQUIREMENT_GAP = "ships_with_self_reported_requirement_gap"
 
 
-def run(task, status, attempt):
-    return {"task": task, "trial": f"{task}__{attempt}", "status": status, "cause": None,
-            "tests": None, "attempt_number": attempt}
+def run(task, status, attempt, reward=None, exception=None):
+    if reward is None:
+        reward = 1.0 if status == "pass" else 0.0
+    return {"task": task, "trial": f"{task}__{attempt}", "status": status, "cause": None, "reward": reward,
+            "exception": exception, "tests": None, "attempt_number": attempt}
 
 
 VIEW = triage.triage([{"name": "job", "rows": [
     run("flaky", "pass", 1), run("flaky", "fail", 2), run("flaky", "fail", 3),
     run("wobbly", "fail", 1), run("wobbly", "pass", 2),
-    run("hard", "fail", 1), run("solid", "pass", 1),
+    run("hard", "fail", 1), run("hard", "timeout", 2, exception="AgentTimeoutError"),
+    run("hard", "partial", 3, reward=0.5), run("solid", "pass", 1),
 ]}], "job")
 
 
@@ -158,14 +161,25 @@ class FaRunnerTest(unittest.TestCase):
 
     def test_select_trials_by_group_task_and_limit(self):
         self.assertEqual(runner.select_trials(VIEW, "flaky", [], None),
-                         {"tasks": ["flaky", "wobbly"], "trials": ["flaky__1", "flaky__2", "flaky__3", "wobbly__1", "wobbly__2"]})
+                         {"tasks": ["flaky", "wobbly"], "trials": ["flaky__1", "flaky__2", "flaky__3", "wobbly__1", "wobbly__2"],
+                          "skipped": []})
         self.assertEqual(runner.select_trials(VIEW, "flaky", [], 4)["trials"], ["flaky__1", "flaky__2", "flaky__3", "wobbly__1"])
-        self.assertEqual(runner.select_trials(VIEW, None, ["hard", "solid"], None),
-                         {"tasks": ["hard", "solid"], "trials": ["hard__1", "solid__1"]})
+        self.assertEqual(runner.select_trials(VIEW, None, ["hard", "solid"], None)["trials"],
+                         ["hard__1", "hard__2", "hard__3", "solid__1"])
 
     def test_select_failed_trials_only(self):
-        self.assertEqual(runner.select_trials(VIEW, "flaky", [], None, failed_only=True),
-                         {"tasks": ["flaky", "wobbly"], "trials": ["flaky__2", "flaky__3", "wobbly__1"]})
+        self.assertEqual(runner.select_trials(VIEW, "flaky", [], None, autofa_failures=True),
+                         {"tasks": ["flaky", "wobbly"], "trials": ["flaky__2", "flaky__3", "wobbly__1"], "skipped": []})
+
+    def test_limit_counts_only_failures_autofa_classifies(self):
+        view = triage.triage([{"name": "job", "rows": [
+            run("hard", "timeout", 1, exception="AgentTimeoutError"), run("hard", "partial", 2, reward=0.5),
+            run("hard", "fail", 3), run("other", "fail", 1), run("other", "fail", 2),
+        ]}], "job")
+        self.assertEqual(runner.select_trials(view, None, [], 2, autofa_failures=True), {
+            "tasks": ["hard", "other"], "trials": ["hard__3", "other__1"],
+            "skipped": [{"trial": "hard__1", "reason": "Harbor 记录了异常 AgentTimeoutError"},
+                        {"trial": "hard__2", "reason": "得分 0.5"}]})
 
 
 def analysis(fa_dir, analysis_id, mode, status, finished_at, run_dir=None):
@@ -374,7 +388,8 @@ class FaClassifyTest(unittest.TestCase):
                    diagnosis={"causal_chain": [], "critical_event": {"event_ref": None}}),
             record("other__c"),
         ]
-        rows = classify.convert(records, {"cad__a": "cad", "cad__b": "cad", "cad__z": "cad"}, {"cad__a": {23: 8}})
+        trial_of = {"cad__a": "cad__a", "cad__b": "cad__b", "other__c": "other__c"}
+        rows = classify.convert(records, trial_of, {"cad__a": "cad", "cad__b": "cad", "cad__z": "cad"}, {"cad__a": {23: 8}})
         self.assertEqual(rows, [
             {"trial": "cad__a", "task": "cad", "code": "RSN-UAI", "abstained": False, "abstention_reason": None,
              "causal_chain": ["assumed the oracle is forward", "hidden tests disagree"], "critical_step": 8,
@@ -403,6 +418,28 @@ class FaClassifyTest(unittest.TestCase):
             self.assertEqual(classify.write_classifications(directory, directory / "input" / "job", ["cad__a"]), 1)
             row = json.loads((directory / "classifications.jsonl").read_text(encoding="utf-8"))
             self.assertEqual((row["task"], row["code"], row["critical_step"]), ("cad", "RSN-UAI", 8))
+
+    def test_maps_rollout_ids_back_to_trials(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            job = directory / "input" / "job"
+            for trial, task in (("dna__a", "dna"), ("cad__a", "cad"), ("cad__b", "cad")):
+                (job / trial).mkdir(parents=True)
+                (job / trial / "result.json").write_text(json.dumps({"task_name": f"terminal-bench/{task}"}),
+                                                         encoding="utf-8")
+            self.assertEqual(classify.rollout_trials(job), {
+                "cad__a": "cad__a", "cad__b": "cad__b", "dna__a": "dna__a", "terminal-bench/dna": "dna__a"})
+            cache = directory / "autofa" / "evidence" / "ab"
+            cache.mkdir(parents=True)
+            (cache / "ab.json").write_text(json.dumps({"task_id": "terminal-bench/dna", "artifact_source": {"trace": {
+                "steps": [{"metadata": {"event_idx": 23, "source_event_id": "8"}}]}}}), encoding="utf-8")
+            (directory / "autofa" / "classifications.jsonl").write_text("".join(
+                json.dumps(record(trial, diagnosis=DIAGNOSIS)) + "\n" for trial in ("terminal-bench/dna", "cad__b")),
+                encoding="utf-8")
+            self.assertEqual(classify.write_classifications(directory, job, ["dna__a", "cad__a", "cad__b"]), 2)
+            rows = [json.loads(line) for line in (directory / "classifications.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertEqual([(row["trial"], row["task"], row["critical_step"]) for row in rows],
+                             [("dna__a", "dna", 8), ("cad__b", "cad", None)])
 
     def test_autofa_config_runs_agentic_first_pass_only(self):
         config = classify.autofa_config(Path("/in/job"), Path("/out"), 3, 1, "codex")

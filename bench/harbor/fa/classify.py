@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -53,14 +54,25 @@ def event_index(ref: Any) -> Optional[int]:
     return ref if isinstance(ref, int) else None
 
 
-def task_of(trial_dir: Path, trial: str) -> str:
+def harbor_task_name(trial_dir: Path) -> Optional[str]:
     result = trial_dir / "result.json"
-    name = json.loads(result.read_text(encoding="utf-8")).get("task_name") if result.is_file() else None
-    name = name or trial.rsplit("__", 1)[0]
+    return json.loads(result.read_text(encoding="utf-8")).get("task_name") if result.is_file() else None
+
+
+def task_of(trial_dir: Path, trial: str) -> str:
+    name = harbor_task_name(trial_dir) or trial.rsplit("__", 1)[0]
     return name.split("/", 1)[1] if "/" in name else name
 
 
-def classification(record: Dict[str, Any], task: str, steps: Dict[int, int]) -> Dict[str, Any]:
+def rollout_trials(job_dir: Path) -> Dict[str, str]:
+    names = {path.parent.name: harbor_task_name(path.parent) for path in sorted(job_dir.glob("*/result.json"))}
+    runs = Counter(names.values())
+    trials = {trial: trial for trial in names}
+    trials.update({name: trial for trial, name in names.items() if name and runs[name] == 1})
+    return trials
+
+
+def classification(record: Dict[str, Any], trial: str, task: str, steps: Dict[int, int]) -> Dict[str, Any]:
     def step(ref: Any) -> Optional[int]:
         index = event_index(ref)
         return None if index is None else steps.get(index)
@@ -82,7 +94,7 @@ def classification(record: Dict[str, Any], task: str, steps: Dict[int, int]) -> 
             "quote": cited.get("quote") or "",
         })
     return {
-        "trial": record["source"]["task_id"],
+        "trial": trial,
         "task": task,
         "code": None if abstained else code,
         "abstained": abstained,
@@ -95,13 +107,14 @@ def classification(record: Dict[str, Any], task: str, steps: Dict[int, int]) -> 
     }
 
 
-def convert(records: Iterable[Dict[str, Any]], tasks: Dict[str, str],
+def convert(records: Iterable[Dict[str, Any]], trial_of: Dict[str, str], tasks: Dict[str, str],
             steps: Dict[str, Dict[int, int]]) -> List[Dict[str, Any]]:
     latest: Dict[str, Dict[str, Any]] = {}
     for record in records:
-        trial = str((record.get("source") or {}).get("task_id"))
+        rollout = str((record.get("source") or {}).get("task_id"))
+        trial = trial_of.get(rollout)
         if record.get("status") == "ok" and trial in tasks:
-            latest[trial] = classification(record, tasks[trial], steps.get(trial, {}))
+            latest[trial] = classification(record, trial, tasks[trial], steps.get(rollout, {}))
     return [latest[trial] for trial in tasks if trial in latest]
 
 
@@ -110,7 +123,7 @@ def write_classifications(directory: Path, job_dir: Path, trials: List[str]) -> 
     work = directory / "autofa"
     records = read_classifications(work / "classifications.jsonl", tolerate_truncated_final=True)
     tasks = {trial: task_of(job_dir / trial, trial) for trial in trials}
-    rows = convert(records, tasks, event_steps(work / "evidence"))
+    rows = convert(records, rollout_trials(job_dir), tasks, event_steps(work / "evidence"))
     output = directory / "classifications.jsonl"
     temporary = output.with_suffix(".jsonl.tmp")
     temporary.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
@@ -134,11 +147,14 @@ def prepare(args, root: Path, store, jobs_dir: Path) -> Path:
     directory = runner.results_dir(root, "classify", args.job, group=args.group, tasks=args.task)
     try:
         exported = runner.export_trials(args.job, args.group, args.task, args.limit, store=store,
-                                        jobs_dir=jobs_dir, out=directory / "input", failed_only=True)
+                                        jobs_dir=jobs_dir, out=directory / "input", autofa_failures=True)
     except (OSError, ValueError) as exc:
         finish(directory, error=str(exc))
         raise
-    update(directory, tasks=exported["tasks"], trials=exported["trials"])
+    update(directory, tasks=exported["tasks"], trials=exported["trials"], skipped=exported["skipped"])
+    if exported["skipped"]:
+        listed = "、".join(f"{entry['trial']}（{entry['reason']}）" for entry in exported["skipped"])
+        print(f"跳过 {len(exported['skipped'])} 个失败 trial：AutoFA 只归因 Harbor 未记录异常且得分 ≤ 0 的 trial。{listed}")
     return directory
 
 
