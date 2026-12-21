@@ -389,14 +389,14 @@ class GitMirrorTest(unittest.TestCase):
     def test_full_blobless_and_shallow_clones_are_answered_by_the_mirror_without_the_origin(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            bare = self.origin(root)
+            self.origin(root)
             mirrors = gateway.GitMirrors(root / "mirrors", origin=(root / "origin").as_uri())
             self.assertFalse(mirrors.ready("owner/results", refresh=True))
             for _ in range(500):
                 if mirrors.ready("owner/results", refresh=False):
                     break
                 threading.Event().wait(0.01)
-            shutil.rmtree(bare)
+            (root / "origin").rename(root / "origin-gone")
             base = self.serve(mirrors)
             for name, options in (("full", []), ("blobless", ["--filter=blob:none"]), ("shallow", ["--depth", "1"])):
                 git("clone", "-q", *options, f"{base}/Owner/results.git", str(root / name))
