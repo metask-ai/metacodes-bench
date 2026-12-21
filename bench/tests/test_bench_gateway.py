@@ -203,7 +203,8 @@ class GatewayScriptTest(unittest.TestCase):
         self.assert_acls_defined_before_use(conf)
         plain = gateway.squid_conf(Path("/s"), Path("/c"), 1024, 3128, 3130)
         self.assertNotIn("retry_on_error", plain)
-        self.assertNotIn("minimum_direct_rtt", plain)
+        self.assertEqual([line.split()[1:3] for line in plain.splitlines() if line.startswith("cache_peer ")],
+                         [["127.0.0.1", "parent"]])
         with tempfile.TemporaryDirectory() as tmp:
             stats = gateway.Stats(Path(tmp) / gateway.STATS_FILE, local_hosts=["172.17.0.1"])
             stats.local_hosts.add("127.0.0.1")
@@ -229,8 +230,9 @@ class GatewayScriptTest(unittest.TestCase):
                      "access_log tcp://127.0.0.1:3130 logformat=metacodes on-error=drop buffer-size=64KB",
                      "http_access deny all"):
             self.assertIn(line, conf.splitlines())
-        self.assertNotIn("cache_peer", conf)
-        self.assertNotIn("(?", next(line for line in conf.splitlines() if line.startswith("acl signed ")))
+        self.assertEqual([line.split()[-1] for line in conf.splitlines() if line.startswith("cache_peer ")],
+                         ["tls-domain=metacodes-gateway-peer"])
+        self.assertNotIn("(?",next(line for line in conf.splitlines() if line.startswith("acl signed ")))
         self.assert_acls_defined_before_use(conf)
 
     def test_harness_installers_downloads_are_decrypted_and_versioned_releases_kept(self):
@@ -358,6 +360,161 @@ class GatewayScriptTest(unittest.TestCase):
                 gateway.peer_files(state, None, ["192.168.1.12"])
             self.assertEqual((state / "peers/trust.pem").read_text(), "ROOTS\nSIBLING\n")
 
+
+
+def git(*arguments, cwd=None):
+    return subprocess.run(["git", "-c", "protocol.file.allow=always", *arguments], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout
+
+
+class GitMirrorTest(unittest.TestCase):
+    def serve(self, mirrors):
+        peer = ThreadingHTTPServer(("127.0.0.1", 0), gateway.GitMirrorHandler)
+        peer.mirrors = mirrors
+        threading.Thread(target=peer.serve_forever, daemon=True).start()
+        self.addCleanup(peer.server_close)
+        self.addCleanup(peer.shutdown)
+        return f"http://127.0.0.1:{peer.server_address[1]}"
+
+    def origin(self, root: Path) -> Path:
+        work = root / "work"
+        git("init", "-q", "-b", "main", str(work))
+        (work / "results.json").write_text('{"score": 1}\n')
+        git("-c", "user.name=t", "-c", "user.email=t@e", "add", ".", cwd=work)
+        git("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "one", cwd=work)
+        bare = root / "origin/owner/results.git"
+        git("clone", "-q", "--bare", str(work), str(bare))
+        return bare
+
+    def test_full_blobless_and_shallow_clones_are_answered_by_the_mirror_without_the_origin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bare = self.origin(root)
+            mirrors = gateway.GitMirrors(root / "mirrors", origin=(root / "origin").as_uri())
+            self.assertFalse(mirrors.ready("owner/results", refresh=True))
+            for _ in range(500):
+                if mirrors.ready("owner/results", refresh=False):
+                    break
+                threading.Event().wait(0.01)
+            shutil.rmtree(bare)
+            base = self.serve(mirrors)
+            for name, options in (("full", []), ("blobless", ["--filter=blob:none"]), ("shallow", ["--depth", "1"])):
+                git("clone", "-q", *options, f"{base}/Owner/results.git", str(root / name))
+                self.assertEqual((root / name / "results.json").read_text(), '{"score": 1}\n', name)
+            self.assertEqual(git("config", "--get-all", "remote.origin.fetch", cwd=mirrors.path("owner/results")).split(),
+                             ["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"])
+
+    def test_requests_the_mirror_cannot_answer_go_to_the_origin_and_mirroring_starts_once(self):
+        seen = []
+
+        class Origin(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                self.do_POST()
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                seen.append((self.command, self.path, self.headers.get("Authorization"), body))
+                self.send_response(401 if self.headers.get("Authorization") == "bad" else 200)
+                self.send_header("Content-Type", "application/x-git-upload-pack-advertisement")
+                self.send_header("WWW-Authenticate", "Basic")
+                self.send_header("Content-Length", "6")
+                self.end_headers()
+                self.wfile.write(b"origin")
+        origin = ThreadingHTTPServer(("127.0.0.1", 0), Origin)
+        threading.Thread(target=origin.serve_forever, daemon=True).start()
+        self.addCleanup(origin.server_close)
+        self.addCleanup(origin.shutdown)
+        host = f"127.0.0.1:{origin.server_address[1]}"
+        clones, release = [], threading.Event()
+
+        def run(arguments, _timeout):
+            if arguments[0] == "clone":
+                clones.append(arguments[3])
+                release.wait(10)
+                raise subprocess.CalledProcessError(128, arguments)
+        with tempfile.TemporaryDirectory() as tmp:
+            now = [1000.0]
+            mirrors = gateway.GitMirrors(Path(tmp), clock=lambda: now[0], run=run)
+            base = self.serve(mirrors)
+
+            def ask(method, path, body=b"", **headers):
+                connection = http.client.HTTPConnection(base.split("//")[1], timeout=10)
+                connection.request(method, f"http://{host}{path}", body=body or None, headers=headers)
+                response = connection.getresponse()
+                result = (response.status, response.read(), response.getheader("WWW-Authenticate"))
+                connection.close()
+                return result
+            refs = "/owner/results.git/info/refs?service=git-upload-pack"
+            self.assertEqual(ask("GET", refs), (200, b"origin", "Basic"))
+            self.assertEqual(ask("POST", "/owner/results.git/git-upload-pack", b"0000",
+                                 **{"Content-Type": "application/x-git-upload-pack-request"})[:2], (200, b"origin"))
+            self.assertEqual(ask("GET", refs, Authorization="bad")[0], 401)
+            self.assertEqual(ask("GET", "/owner/results.git/info/refs?service=git-receive-pack")[:2], (200, b"origin"))
+            release.set()
+            for _ in range(500):
+                if not mirrors.busy:
+                    break
+                threading.Event().wait(0.01)
+            self.assertEqual(clones, [f"{gateway.GIT_ORIGIN}/owner/results.git"])
+            ask("GET", refs)
+            now[0] += gateway.GIT_RETRY
+            ask("GET", refs)
+            for _ in range(500):
+                if len(clones) == 2:
+                    break
+                threading.Event().wait(0.01)
+            self.assertEqual(len(clones), 2)
+        self.assertEqual([(method, path, authorization) for method, path, authorization, _ in seen[:4]],
+                         [("GET", refs, None), ("POST", "/owner/results.git/git-upload-pack", None),
+                          ("GET", refs, "bad"), ("GET", "/owner/results.git/info/refs?service=git-receive-pack", None)])
+        self.assertEqual(seen[1][3], b"0000")
+
+    def test_refs_refresh_a_stale_mirror_and_the_least_recently_used_mirror_is_evicted_over_budget(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root, now = Path(tmp), [10000.0]
+            mirrors = gateway.GitMirrors(root, budget=150, clock=lambda: now[0], run=lambda a, _t: calls.append(a))
+            for index, repo in enumerate(("a/old", "b/recent")):
+                path = mirrors.path(repo)
+                path.mkdir(parents=True)
+                (path / "HEAD").write_bytes(b"x" * 100)
+                now[0] = 10000.0 + index
+                mirrors.mark(path / "metacodes-fetched")
+                mirrors.mark(path / "metacodes-used")
+            now[0] += 1
+            self.assertTrue(mirrors.ready("b/recent", refresh=True))
+            self.assertEqual(calls, [])
+            now[0] += gateway.GIT_REFRESH
+            self.assertTrue(mirrors.ready("b/recent", refresh=False))
+            self.assertEqual(calls, [])
+            self.assertTrue(mirrors.ready("b/recent", refresh=True))
+            self.assertEqual(calls, [["--git-dir", str(mirrors.path("b/recent")), "fetch", "--prune", "--quiet", "origin"]])
+            mirrors.evict()
+            self.assertFalse(mirrors.path("a/old").exists())
+            self.assertTrue(mirrors.path("b/recent").exists())
+
+    def test_squid_sends_only_github_upload_pack_requests_to_the_mirror_and_never_around_it(self):
+        conf = gateway.squid_conf(Path("/s"), Path("/c"), 1024, 3128, 3130, parent="203.0.113.7:3129")
+        lines = conf.splitlines()
+        for line in ("acl github_git dstdomain github.com",
+                     "cache_peer 127.0.0.1 parent 3146 0 no-query no-digest connect-timeout=2 name=git_mirror tls "
+                     "tls-cafile=/s/ca/ca.pem tls-domain=metacodes-gateway-peer",
+                     "cache_peer_access git_mirror allow github_git git_upload_pack",
+                     "never_direct allow github_git git_upload_pack"):
+            self.assertIn(line, lines)
+        self.assertLess(lines.index("cache_peer_access git_mirror deny all"),
+                        next(i for i, line in enumerate(lines) if line.startswith("cache_peer 203.0.113.7 ")))
+        pattern = re.compile(next(line for line in lines if line.startswith("acl git_upload_pack ")).split()[-1])
+        for path in ("/owner/results.git/info/refs?service=git-upload-pack", "/owner/results/git-upload-pack"):
+            self.assertTrue(pattern.search(path), path)
+        for path in ("/owner/results.git/info/refs?service=git-receive-pack", "/owner/results.git/git-receive-pack",
+                     "/owner/results/archive/main.tar.gz", "/owner/results.git/info/refs"):
+            self.assertFalse(pattern.search(path), path)
 
 def client_hello(name: str) -> bytes:
     server_name = name.encode()
