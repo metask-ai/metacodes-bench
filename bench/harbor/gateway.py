@@ -5,11 +5,13 @@ import asyncio
 import base64
 import datetime as dt
 import hmac
+import io
 import ipaddress
 import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import struct
@@ -36,6 +38,7 @@ PEER_PORT = 3129
 SIBLING_PORT = 3131
 HTCP_PORT = 4827
 DOWNLOAD_PEER_PORT = 3145
+GIT_MIRROR_PORT = 3146
 FORWARD_PORT = 3133
 FORWARD_BUMP_PORT = 3134
 FORWARD_HTTP_PORT = 3135
@@ -85,6 +88,17 @@ BLOB_HOSTS = re.compile(r"^(production\.cloud(flare|front)\.docker\.com"
 BLOB_DIGEST = re.compile(r"sha256[:/](?:[0-9a-f]{2}/)?([0-9a-f]{64})(?:/|$)")
 SIGNED_HOSTS = re.compile(r"^(release-assets\.githubusercontent\.com|objects\.githubusercontent\.com"
                           r"|cas-bridge\.xethub\.hf\.co|cdn-lfs[a-z0-9.-]*\.(hf\.co|huggingface\.co))$")
+GIT_ORIGIN = "https://github.com"
+GIT_MIRRORS = "git-mirrors"
+GIT_REFRESH = 300.0
+GIT_RETRY = 600.0
+GIT_FETCH_TIMEOUT = 120
+GIT_CLONE_TIMEOUT = 4 * 3600
+GIT_MIRRORS_BUDGET = 40 << 30
+GIT_BODY_LIMIT = 64 << 20
+GIT_REQUEST = re.compile(r"^/([A-Za-z0-9_-][A-Za-z0-9_.-]*)/([A-Za-z0-9_-][A-Za-z0-9_.-]*?)(?:\.git)?/(info/refs|git-upload-pack)$")
+GIT_ASKED_HEADERS = ("Content-Type", "Accept", "Git-Protocol", "Content-Encoding", "User-Agent", "Authorization")
+GIT_RELAYED_HEADERS = ("Content-Type", "Cache-Control", "Expires", "Pragma", "WWW-Authenticate")
 DOMAIN = re.compile(r"^\.?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 SQUID_CONF = """\
 http_port {port} ssl-bump generate-host-certificates=on dynamic_cert_mem_cache_size=64MB tls-cert={state}/ca/ca.pem tls-key={state}/ca/ca.key
@@ -258,10 +272,236 @@ class DownloadCacheHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-def serve_download_cache(state: Path, routes: DownloadRoutes, port: int) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer(("127.0.0.1", port), DownloadCacheHandler)
+def run_git(arguments: List[str], timeout: float) -> None:
+    subprocess.run(["git", *arguments], check=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+
+
+def tree_size(path: Path) -> int:
+    return sum(os.path.getsize(os.path.join(folder, name)) for folder, _, names in os.walk(path) for name in names)
+
+
+class GitMirrors:
+    def __init__(self, root: Path, origin: str = GIT_ORIGIN, budget: int = GIT_MIRRORS_BUDGET, clock=time.time,
+                 run=run_git):
+        self.root = root
+        self.origin = origin.rstrip("/")
+        self.budget = budget
+        self.clock = clock
+        self.run = run
+        self.lock = threading.Lock()
+        self.busy: set = set()
+        self.failed: Dict[str, float] = {}
+
+    def path(self, repo: str) -> Path:
+        return self.root / (repo + ".git")
+
+    def ready(self, repo: str, refresh: bool) -> bool:
+        path = self.path(repo)
+        if not (path / "HEAD").is_file():
+            self.start_mirroring(repo)
+            return False
+        if refresh and self.clock() - self.marked(path / "metacodes-fetched") >= GIT_REFRESH:
+            self.refresh(repo)
+        self.mark(path / "metacodes-used")
+        return True
+
+    def start_mirroring(self, repo: str) -> None:
+        if self.clock() - self.failed.get(repo, -GIT_RETRY) < GIT_RETRY or not self.claim(repo):
+            return
+        threading.Thread(target=self.mirror, args=(repo,), daemon=True).start()
+
+    def mirror(self, repo: str) -> None:
+        incoming = self.root / ".incoming" / secrets.token_hex(8)
+        try:
+            self.evict()
+            incoming.parent.mkdir(parents=True, exist_ok=True)
+            self.run(["clone", "--bare", "--quiet", f"{self.origin}/{repo}.git", str(incoming)], GIT_CLONE_TIMEOUT)
+            for name, value in (("remote.origin.fetch", "+refs/heads/*:refs/heads/*"),
+                                ("remote.origin.fetch", "+refs/tags/*:refs/tags/*"),
+                                ("uploadpack.allowFilter", "true"), ("uploadpack.allowAnySHA1InWant", "true")):
+                self.run(["--git-dir", str(incoming), "config", "--add", name, value], GIT_FETCH_TIMEOUT)
+            self.mark(incoming / "metacodes-fetched")
+            self.path(repo).parent.mkdir(parents=True, exist_ok=True)
+            os.rename(incoming, self.path(repo))
+        except (OSError, subprocess.SubprocessError):
+            self.failed[repo] = self.clock()
+            shutil.rmtree(incoming, ignore_errors=True)
+        finally:
+            self.release(repo)
+
+    def refresh(self, repo: str) -> None:
+        if not self.claim(repo):
+            return
+        path = self.path(repo)
+        try:
+            self.run(["--git-dir", str(path), "fetch", "--prune", "--quiet", "origin"], GIT_FETCH_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        finally:
+            self.mark(path / "metacodes-fetched")
+            self.release(repo)
+
+    def evict(self) -> None:
+        mirrors = sorted((self.marked(path / "metacodes-used"), path, tree_size(path))
+                         for path in self.root.glob("*/*.git"))
+        total = sum(size for _, _, size in mirrors)
+        for _, path, size in mirrors:
+            if total <= self.budget:
+                return
+            repo = path.relative_to(self.root).as_posix()[:-len(".git")]
+            if self.claim(repo):
+                shutil.rmtree(path, ignore_errors=True)
+                total -= size
+                self.release(repo)
+
+    def claim(self, repo: str) -> bool:
+        with self.lock:
+            if repo in self.busy:
+                return False
+            self.busy.add(repo)
+            return True
+
+    def release(self, repo: str) -> None:
+        with self.lock:
+            self.busy.discard(repo)
+
+    def mark(self, marker: Path) -> None:
+        try:
+            marker.touch()
+            os.utime(marker, (self.clock(), self.clock()))
+        except OSError:
+            pass
+
+    @staticmethod
+    def marked(marker: Path) -> float:
+        try:
+            return marker.stat().st_mtime
+        except OSError:
+            return 0.0
+
+
+class GitMirrorHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "metacodes-gateway"
+
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        self.answer_git()
+
+    def do_POST(self):
+        self.answer_git()
+
+    def answer_git(self) -> None:
+        parts = urlsplit(self.path)
+        try:
+            body = self.read_body()
+        except ValueError:
+            body = None
+        if body is None:
+            self.send_response(400)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        found = GIT_REQUEST.match(parts.path)
+        service = found and (found.group(3), self.command, parts.query) in (
+            ("info/refs", "GET", "service=git-upload-pack"), ("git-upload-pack", "POST", ""))
+        if service and not self.headers.get("Authorization"):
+            repo = f"{found.group(1)}/{found.group(2)}".lower()
+            if self.server.mirrors.ready(repo, refresh=found.group(3) == "info/refs"):
+                self.serve_mirror(repo, found.group(3), parts.query, body)
+                return
+        self.relay_origin(parts, body)
+
+    def read_body(self) -> Optional[bytes]:
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            chunks, size = [], 0
+            while True:
+                length = int(self.rfile.readline(64).split(b";")[0].strip() or b"0", 16)
+                if length == 0:
+                    while self.rfile.readline(1024).strip():
+                        pass
+                    return b"".join(chunks)
+                size += length
+                if size > GIT_BODY_LIMIT:
+                    return None
+                chunks.append(self.rfile.read(length))
+                self.rfile.readline(8)
+        length = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(length) if 0 <= length <= GIT_BODY_LIMIT else None
+
+    def serve_mirror(self, repo: str, service: str, query: str, body: bytes) -> None:
+        mirrors = self.server.mirrors
+        environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_PROJECT_ROOT": str(mirrors.root),
+                       "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": f"/{repo}.git/{service}", "QUERY_STRING": query,
+                       "REQUEST_METHOD": self.command, "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                       "CONTENT_LENGTH": str(len(body)), "HTTP_GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
+                       "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""), "REMOTE_ADDR": "127.0.0.1"}
+        backend = subprocess.Popen(["git", "http-backend"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, env=environment)
+        writer = threading.Thread(target=self.feed, args=(backend, body), daemon=True)
+        writer.start()
+        status, headers = 200, []
+        for line in iter(backend.stdout.readline, b""):
+            name, _, value = line.decode("latin-1").strip().partition(":")
+            if not name:
+                break
+            if name.lower() == "status":
+                status = int(value.split()[0])
+            else:
+                headers.append((name, value.strip()))
+        self.stream(status, headers, backend.stdout)
+        backend.stdout.close()
+        backend.wait()
+        writer.join()
+
+    @staticmethod
+    def feed(backend: subprocess.Popen, body: bytes) -> None:
+        try:
+            backend.stdin.write(body)
+        except OSError:
+            pass
+        finally:
+            backend.stdin.close()
+
+    def relay_origin(self, parts, body: bytes) -> None:
+        headers = {name: self.headers[name] for name in GIT_ASKED_HEADERS if self.headers.get(name)}
+        url = f"{parts.scheme or 'https'}://{parts.netloc or self.headers.get('Host', '')}{parts.path}" \
+            + (f"?{parts.query}" if parts.query else "")
+        request = urllib.request.Request(url, data=body if self.command == "POST" else None, method=self.command,
+                                         headers=headers)
+        try:
+            response = urllib.request.urlopen(request, timeout=60)
+        except urllib.error.HTTPError as error:
+            response = error
+        except OSError:
+            self.stream(502, [], io.BytesIO())
+            return
+        with response:
+            self.stream(response.status, [(name, response.headers[name]) for name in GIT_RELAYED_HEADERS
+                                          if response.headers.get(name)], response)
+
+    def stream(self, status: int, headers: List[Tuple[str, str]], source) -> None:
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
+        while True:
+            chunk = source.read(CHUNK)
+            if not chunk:
+                break
+            self.wfile.write(chunk)
+
+
+def serve_local_peer(state: Path, handler, port: int, **attributes) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     server.daemon_threads = True
-    server.routes = routes
+    for name, value in attributes.items():
+        setattr(server, name, value)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(str(state / "peer-server/cert.pem"), str(state / "peer-server/key.pem"))
     server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -879,7 +1119,12 @@ def issue_client(state: Path, name: str, out) -> None:
 
 
 def local_links(state: Path, download_hosts: Iterable[str], apt_cache: Optional[str]) -> str:
-    links = ""
+    links = ("acl github_git dstdomain github.com\n"
+             "acl git_upload_pack urlpath_regex ^/[^/]+/[^/]+/(info/refs\\?service=git-upload-pack|git-upload-pack)$\n"
+             f"cache_peer 127.0.0.1 parent {GIT_MIRROR_PORT} 0 no-query no-digest connect-timeout=2 "
+             f"name=git_mirror tls tls-cafile={state.as_posix()}/ca/ca.pem tls-domain={PEER_NAME}\n"
+             "cache_peer_access git_mirror allow github_git git_upload_pack\n"
+             "cache_peer_access git_mirror deny all\nnever_direct allow github_git git_upload_pack\n")
     download_hosts = list(download_hosts)
     if download_hosts:
         links += (f"acl download_hosts dstdomain {' '.join(download_hosts)}\n"
@@ -1020,8 +1265,7 @@ def prepare(state: Path, conf_dir: Path, domains: List[str], cache_mb: int, port
     download_hosts = list(download_hosts)
     siblings = list(siblings)
     peer_files(state, parent, siblings)
-    if serve_peers or download_hosts:
-        ensure_peer_server(state)
+    ensure_peer_server(state)
     conf_dir.mkdir(parents=True, exist_ok=True)
     (conf_dir / "cached-domains").write_text("".join(d + "\n" for d in domains), encoding="ascii")
     conf = conf_dir / "squid.conf"
@@ -1054,7 +1298,7 @@ def run(args) -> int:
     ca = ensure_ca(state)
     siblings = resolve(address for _, address in args.sibling or [])
     download_hosts = (args.download_host or []) if args.download_cache else []
-    local_hosts = (["127.0.0.1"] if download_hosts else []) + ([args.apt_cache.rpartition(":")[0]] if args.apt_cache else [])
+    local_hosts = ["127.0.0.1"] + ([args.apt_cache.rpartition(":")[0]] if args.apt_cache else [])
     stats = Stats(state / STATS_FILE, [PEER_PORT, SIBLING_PORT], resolve(local_hosts),
                   [FORWARD_BUMP_PORT, FORWARD_HTTP_PORT])
     LogReceiver(stats, args.log_port).start()
@@ -1078,8 +1322,9 @@ def run(args) -> int:
     conf = prepare(state, Path(args.conf_dir), domains, args.cache_mb, args.port, args.log_port,
                    serve_peers=args.serve_peers, parent=args.parent[1] if args.parent else None, siblings=siblings,
                    download_hosts=download_hosts, apt_cache=args.apt_cache, forward=bool(args.forward_port))
+    serve_local_peer(state, GitMirrorHandler, GIT_MIRROR_PORT, mirrors=GitMirrors(state / GIT_MIRRORS))
     if download_hosts:
-        serve_download_cache(state, DownloadRoutes(args.download_cache), DOWNLOAD_PEER_PORT)
+        serve_local_peer(state, DownloadCacheHandler, DOWNLOAD_PEER_PORT, routes=DownloadRoutes(args.download_cache))
     if args.forward_port:
         serve_forward(state, args.forward_name, args.forward_allow or [])
     squid = subprocess.Popen(["squid", "-N", "-f", str(conf)])

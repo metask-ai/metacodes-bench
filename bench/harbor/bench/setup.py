@@ -1460,7 +1460,7 @@ GATEWAY_SUBNETS = ("10.231.0.0/20", "10.232.0.0/20", "172.31.240.0/20", "192.168
 GATEWAY_DOCKERFILE = """FROM debian:bookworm-slim
 ARG APT_MIRROR=
 RUN if [ -n "$APT_MIRROR" ]; then sed -i "s|http://deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources; fi \\
- && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends squid-openssl openssl python3 ca-certificates \\
+ && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends squid-openssl openssl python3 ca-certificates git \\
  && rm -rf /var/lib/apt/lists/*
 COPY <<'{heredoc}' /opt/metacodes-gateway.py
 {script}

@@ -1464,11 +1464,27 @@ task container (main) --HTTP(S)_PROXY--> metacodes-gateway:3128 (squid)
   GitHub release assets and Hugging Face LFS/Xet files arrive from a CDN
   under a URL signed per request: the gateway's store-id helper drops the
   signature, so the next signed URL for the same file is a hit. Requests
-  that are not cacheable (git's `POST git-upload-pack`, API calls) still go
-  through the gateway and are counted, but never hit. A harness that Harbor
+  that are not cacheable (API calls) still go through the gateway and are
+  counted, but never hit. A harness that Harbor
   installs with nvm gets `METHOD=script` (`bench/harbor/harnesses.py`), so
   nvm fetches its scripts from `raw.githubusercontent.com` instead of
   `git clone`, and those are cached too.
+- **Git mirror.** `git clone` and `git fetch` of a public GitHub repository
+  (`github.com/<owner>/<repo>` `info/refs?service=git-upload-pack` and
+  `POST git-upload-pack`) are answered from a bare mirror in the gateway's
+  volume (`git-mirrors/<owner>/<repo>.git`, heads and tags), so a repository
+  that every trial of a task clones is downloaded from GitHub once instead of
+  once per clone. squid sends those requests only to the gateway's loopback
+  TLS peer `127.0.0.1:3146` (`never_direct`), which serves them with
+  `git http-backend` (partial clones and fetches by SHA allowed). The first
+  request for a repository is relayed to GitHub while the mirror is cloned in
+  the background; a mirror older than 5 minutes is fetched again before it
+  answers a ref advertisement (a failed fetch keeps the old refs); a clone
+  that fails is retried after 10 minutes, its requests relayed meanwhile.
+  Requests with an `Authorization` header (private repositories) and pushes
+  are always relayed. Above 40 GiB of mirrors the least recently used ones
+  are deleted before a new one is made. The monitor counts the answers as
+  本机缓存提供.
 - **Trust.** The gateway's CA (`metacodes-bench-gateway`, created once and
   kept in the gateway's volume) reaches each container from its start
   through the compose overlay's `configs`: as
