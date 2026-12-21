@@ -439,8 +439,22 @@ function suiteRounds(p, suiteId, model) {
     if (Array.isArray(round.by_model)) return round.by_model.find((m) => m.model === model)?.summary || null;
     return (p.models || []).length === 1 && p.models[0] === model ? (round.summary || null) : null;
   };
-  return (entry?.rounds || []).map((round) => ({ date: round.date, summary: slice(round) }))
+  return (entry?.rounds || []).map((round) => ({ date: round.date, inProgress: Boolean(round.in_progress), summary: slice(round) }))
     .filter((round) => round.summary?.trials > 0);
+}
+function suiteHeadlineCoverage(p, suiteId, model) {
+  const entry = (p.by_suite || []).find((e) => e.suite === suiteId);
+  if (!entry) return null;
+  const scope = !model || model === 'all' || model === '__none__' ? entry
+    : (entry.by_model || []).find((m) => m.model === model);
+  if (!scope || scope.complete !== false || !entry.task_count) return null;
+  return `${int(scope.valid_tasks || 0)}/${int(entry.task_count)} 题 · 非完整`;
+}
+function suiteHeadlineDate(p, suiteId, model) {
+  const entry = (p.by_suite || []).find((e) => e.suite === suiteId);
+  if (!entry) return null;
+  if (!model || model === 'all' || model === '__none__') return entry.date;
+  return (entry.by_model || []).find((m) => m.model === model)?.date || entry.date;
 }
 function shortDate(day) {
   return day ? day.slice(5) : '';
@@ -1224,21 +1238,26 @@ function agentQueue(pairs, compare, redraw, toggleComparison, scheduleStatus, lo
       (p.items || []).some((i) => i.status === 'running' && i.pause_requested)
       || (p.status === 'queued' && scheduleStatus && !scheduleStatus.running_allowed)
     );
-    const result = (suite, title, summary, date, rounds = []) => {
+    const result = (suite, title, summary, date, rounds = [], coverage = null) => {
       const headline = suiteRateHeadline(summary);
       return h('button', { class: 'home-result', onclick: () => open(suite), title },
         h('span', { text: date ? `${title} · ${shortDate(date)}` : title }),
         h('div', {}, h('b', { class: headline.cls, text: headline.main }), h('small', { text: headline.sub })),
+        coverage ? h('small', { class: 'home-round mono', text: coverage }) : null,
         outcomeBar(summary.counts || {}, summary.trials),
         ...rounds.slice(0, 2).map((round) => {
           const older = suiteRateHeadline(round.summary);
-          return h('small', { class: 'home-round mono', text: `${shortDate(round.date)} ${older.main} ${older.sub}` });
+          const label = round.inProgress ? `${shortDate(round.date)} 进行中` : shortDate(round.date);
+          return h('small', { class: 'home-round mono', text: `${label} ${older.main} ${older.sub}` });
         }));
     };
     const scores = [];
     for (const entry of p.by_suite || []) {
       const s = profileSuiteSlice(p, entry.suite, model);
-      if (s?.trials > 0) scores.push(result(entry.suite, entry.suite_name || entry.suite, s, entry.date, suiteRounds(p, entry.suite, model)));
+      if (s?.trials > 0) {
+        scores.push(result(entry.suite, entry.suite_name || entry.suite, s, suiteHeadlineDate(p, entry.suite, model),
+          suiteRounds(p, entry.suite, model), suiteHeadlineCoverage(p, entry.suite, model)));
+      }
     }
     const summary = profileSliceSummary(p, model);
     if (!p.by_suite?.length && summary.trials > 0) scores.push(result('all', '有效通过率', summary));
