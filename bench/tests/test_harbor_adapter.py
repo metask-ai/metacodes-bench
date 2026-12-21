@@ -633,6 +633,16 @@ class TraceTest(unittest.TestCase):
         self.assertEqual(steps[1]["observations"][0]["content"], "a.txt")
         self.assertTrue(steps[2]["extra"]["killed_no_result"])
 
+    def test_unicode_line_separators_inside_json_strings_stay_in_their_row(self):
+        text = "const s = 'a b c\x85d'"
+        (self.tmp / cmd.OUTPUT_FILENAME).write_text(
+            json.dumps({"type": "tool_start", "id": "c1", "name": "Bash", "input": text}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        trace = cmd.load_trace(self.tmp)
+        self.assertEqual(trace["result"]["stop_reason"], "killed_no_result")
+        self.assertEqual(trace["result"]["tool_calls"], 1)
+
     def test_a_killed_trial_with_an_unreadable_transcript_keeps_its_counts(self):
         self.write(cmd.OUTPUT_FILENAME, [{"type": "turn_begin", "turn": 1}])
         self.write(cmd.TRANSCRIPT_FILENAME, [{"role": "tool", "blocks": []}])

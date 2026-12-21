@@ -257,7 +257,7 @@ def _json_lines_from_text(
     content: str, path: Path, *, allow_prose: bool
 ) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
-    for number, raw in enumerate(content.splitlines(), 1):
+    for number, raw in enumerate(content.split("\n"), 1):
         line = raw.strip()
         if not line:
             continue
