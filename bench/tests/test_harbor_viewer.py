@@ -507,6 +507,29 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(entry["rounds"], [])
         self.assertEqual(profile["summary"]["valid"], 1)
 
+    def test_profile_suite_score_prefers_the_newest_round_covering_every_planned_task(self):
+        row = next(r for r in data.job_view(self.library.job_dir("glm-pilot"))["rows"] if r["status"] == "pass")
+        passed = {**row, "task": "a"}
+        failed = {**row, "task": "b", "status": "fail", "reward": 0}
+        views = {
+            "full": {"name": "full", "started_at": "2026-12-18T03:00:00+00:00", "rows": [passed, failed]},
+            "probe": {"name": "probe", "started_at": "2026-12-21T03:00:00+00:00", "rows": [passed]},
+        }
+        for view in views.values():
+            view["summary"] = data.summarize(view["rows"])
+        record = {"id": "p", "items": [
+            {"suite": "suite-a", "model": "m1", "run": "full", "status": "finished", "tasks": ["a", "b"]},
+            {"suite": "suite-a", "model": "m1", "run": "probe", "status": "finished", "tasks": ["a"]},
+        ]}
+        wb = Workbench(self.library)
+        self.addCleanup(wb.close)
+        profile = wb.profile_summary(record, views)
+        [entry] = profile["by_suite"]
+        self.assertEqual(entry["summary"]["valid"], 2)
+        self.assertEqual(entry["summary"]["counts"]["pass"], 1)
+        self.assertEqual([found["summary"]["valid"] for found in entry["rounds"]], [1])
+        self.assertEqual(profile["summary"]["valid"], 2)
+
     def test_row_heals_legacy_workbuddy_input_tokens_missing_cache(self):
         job = self.root / "workbuddy-legacy"
         trial = _trial(job, "legacy-cache__aaa", reward=1.0)
