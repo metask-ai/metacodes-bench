@@ -205,6 +205,7 @@ def gateway_overlay(overlay: Optional[Dict], route: Dict[str, str], services: Co
     main["environment"] = {**(main.get("environment") or {}),
                            **{name: proxy for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")},
                            **{name: direct for name in ("NO_PROXY", "no_proxy")},
+                           "HF_HUB_DISABLE_XET": "1",
                            **{name: TRUST_BUNDLE for name in GATEWAY_CA_ENV}}
     main["networks"] = ["default", GATEWAY_NAME]
     main["dns"] = [route["address"]]

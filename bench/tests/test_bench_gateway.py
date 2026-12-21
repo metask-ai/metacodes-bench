@@ -61,6 +61,8 @@ class GatewayScriptTest(unittest.TestCase):
         self.assertTrue(gateway.store_id(first).endswith("/abc.metacodes-store-id"))
         self.assertEqual(gateway.store_id("https://cas-bridge.xethub.hf.co/xet-bridge-us/r/9f?X-Amz-Signature=x"),
                          "https://cas-bridge.xethub.hf.co/xet-bridge-us/r/9f.metacodes-store-id")
+        self.assertEqual(gateway.store_id("https://us.aws.cdn.hf.co/xet-bridge-us/r/9f?Expires=1&Signature=a"),
+                         "https://us.aws.cdn.hf.co/xet-bridge-us/r/9f.metacodes-store-id")
         self.assertIsNone(gateway.store_id("https://files.pythonhosted.org/packages/a/b.whl?x=1"))
         self.assertIsNone(gateway.store_id("https://release-assets.githubusercontent.com/a/b"))
         out = io.StringIO()
@@ -844,6 +846,7 @@ class GatewayOverlayTest(unittest.TestCase):
                          ("http://metacodes-gateway:3128", "http://metacodes-gateway:3128", "https://goproxy.cn,direct", ["X"]))
         self.assertEqual(env["NO_PROXY"].split(","), ["localhost", "127.0.0.1", "::1", "10.231.0.1", "main", "db"])
         self.assertEqual({env[name] for name in executors.GATEWAY_CA_ENV}, {TRUST_BUNDLE})
+        self.assertEqual(env["HF_HUB_DISABLE_XET"], "1")
         configs = {item["target"]: overlay["configs"][item["source"]]["content"] for item in main["configs"]}
         self.assertEqual(configs, {GATEWAY_CA: CA, TRUST_BUNDLE: ROUTE["bundle"]})
         self.assertEqual(base["services"]["main"]["environment"], {"GOPROXY": "https://goproxy.cn,direct"})
