@@ -1080,6 +1080,11 @@ has exited, however the run ended, the driver force-removes every container
 and network of the run's trials (compose projects named after the trial
 directories under the job), so sidecars a killed Harbor never tore down do
 not stay running. Local runs do the same when their Harbor child ends.
+When a driver was killed before it could do so, the next run that starts or
+ends on that executor removes them: it goes through every run under
+`<state_dir>/runs` whose Harbor has exited (`harbor.exit` exists, or the
+process in `harbor.pid` is gone) and removes that run's trial containers and
+networks, running or not. Runs whose Harbor is still going are left alone.
 
 A lost connection does not end the run. When the channel closes, or no
 heartbeat arrives for 90 seconds, the worker ends that session and starts
