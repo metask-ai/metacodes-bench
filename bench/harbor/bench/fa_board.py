@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import subprocess
@@ -15,6 +14,7 @@ from bench.harbor.store import ingest
 
 TRIAL_FIELDS = ("task", "job", "trial", "attempt_number", "status", "cause", "turns", "tool_calls")
 AGENTS = ("claude-code", "codex", "pi", "metacodes")
+BASELINE = "metacodes"
 HARNESSES = {"claude": "Claude Code", "codex": "Codex"}
 PROVIDER_OUTAGES = {
     "provider:rate_limit",
@@ -41,10 +41,6 @@ def read(path):
         return json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, OSError):
         return {}
-
-
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
 def selection(records):
@@ -115,6 +111,45 @@ def load_results(workbench, trials):
     return patterns
 
 
+def pass_level(statuses):
+    passes = statuses.count("pass")
+    if passes == len(statuses):
+        return "all"
+    return "some" if passes else "none"
+
+
+def task_priority(levels):
+    if levels[BASELINE] == "all":
+        return "P3"
+    stable_peers = sum(levels[agent] == "all" for agent in AGENTS if agent != BASELINE)
+    if stable_peers >= 2:
+        return "P0"
+    return "P1" if stable_peers else "P2"
+
+
+def grade_tasks(trials):
+    scored = defaultdict(lambda: {agent: [] for agent in AGENTS})
+    for row in trials:
+        statuses = scored[row["task"]][row["agent"]]
+        if row["status"] in data.VALID:
+            statuses.append(row["status"])
+    grades, incomplete = {}, {}
+    for task, by_agent in sorted(scored.items()):
+        missing = [agent for agent, statuses in by_agent.items() if not statuses]
+        if missing:
+            incomplete[task] = missing
+            continue
+        levels = {agent: pass_level(statuses) for agent, statuses in by_agent.items()}
+        grades[task] = {
+            "priority": task_priority(levels),
+            "agents": {
+                agent: {"level": levels[agent], "passes": statuses.count("pass"), "scored": len(statuses)}
+                for agent, statuses in by_agent.items()
+            },
+        }
+    return grades, incomplete
+
+
 def classify_row(row, taxonomy, override):
     status = row["status"]
     if status in ("pass", "running"):
@@ -130,6 +165,24 @@ def classify_row(row, taxonomy, override):
     if status == "invalid" and not row.get("turns") and not row.get("tool_calls"):
         return "review", "missing"
     return "wait", "pending"
+
+
+def confirmed_jobs(trials, chosen, discover):
+    if not isinstance(chosen, dict) or not all(isinstance(names, list) for names in chosen.values()):
+        raise ValueError("无效的分析范围")
+    analysable = {
+        (row["job"], row["trial"]): row
+        for row in trials
+        if row["code"] == "wait" or (discover and row["scannable"])
+    }
+    jobs = {}
+    for job, names in chosen.items():
+        rows = [analysable.get((job, name)) for name in names if isinstance(name, str)]
+        if len(rows) != len(names) or len(set(names)) != len(names) or None in rows:
+            raise ValueError("评测数据已变化，请刷新后重新确认")
+        if rows:
+            jobs[job] = [{k: row[k] for k in ("trial", "task", "code")} for row in rows]
+    return jobs
 
 
 class Board:
@@ -233,6 +286,8 @@ class Board:
             sources.append(
                 {"agent": agent, "profile": record["id"], "complete": complete, "options": options_for_agent}
             )
+        grades, incomplete = grade_tasks(trials)
+        trials = [r for r in trials if r["task"] in grades]
         patterns = load_results(self.wb, trials)
         taxonomy = load_fa_taxonomy()
         overrides = read(self.root / "reviews.json") if self.root else {}
@@ -245,13 +300,9 @@ class Board:
                 and not environment(r)
                 and (r["status"] != "invalid" or bool(r["turns"] or r["tool_calls"]))
             )
-        ready = len(sources) == len(AGENTS) and all(s["complete"] for s in sources)
-        task_sets = [{r["task"] for r in trials if r["agent"] == a} for a in AGENTS]
         reason = ""
-        if not ready:
-            reason = "等待四个 Agent 完成评测并同步到数据库"
-        elif any(tasks != task_sets[0] for tasks in task_sets):
-            reason = "四个 Agent 的评测题目不一致，请先补齐缺题"
+        if not grades:
+            reason = "还没有四个 Agent 都跑出有效结果的题目"
         elif not self.wb.can_launch:
             reason = "当前工作台为只读模式"
         elif os.name == "nt":
@@ -261,26 +312,18 @@ class Board:
             or self.root.resolve() != (self.wb.manager.config_path.parent / "fa").resolve()
         ):
             reason = "启动分析需要标准工作台目录和 Python 3.12+"
-        signature = digest(
-            [
-                key,
-                sorted(
-                    (r["agent"], r["task"], r["job"], r["trial"], r["status"], r["code"], r["scannable"])
-                    for r in trials
-                ),
-            ]
-        )
         return {
             "suite": key[0],
             "model": key[1],
             "options": options,
             "sources": sources,
             "trials": trials,
+            "grades": grades,
+            "incomplete": incomplete,
             "patterns": patterns,
             "taxonomy": taxonomy,
             "can_edit": self.wb.can_launch,
             "blocked": reason,
-            "signature": signature,
             "refresh": self.status(),
         }
 
@@ -331,7 +374,7 @@ class Board:
             if self.status().get("running"):
                 raise ValueError("已有分析在运行")
             board = self.matrix(payload.get("suite"), payload.get("model"), payload.get("profiles"))
-            if not board["options"] or board["signature"] != payload.get("signature"):
+            if not board["options"]:
                 raise ValueError("评测数据已变化，请刷新后重新确认")
             if board["blocked"]:
                 raise ValueError(board["blocked"])
@@ -339,10 +382,7 @@ class Board:
             harness = payload.get("harness")
             if harness not in HARNESSES:
                 raise ValueError("未知的分析引擎")
-            jobs = defaultdict(list)
-            for row in board["trials"]:
-                if row["code"] == "wait" or (discover and row["scannable"]):
-                    jobs[row["job"]].append({k: row[k] for k in ("trial", "task", "code")})
+            jobs = confirmed_jobs(board["trials"], payload.get("jobs"), discover)
             if not any(r["code"] != "pass" for rows in jobs.values() for r in rows):
                 raise ValueError("没有待分析的失败 Trace")
             batch = uuid.uuid4().hex
