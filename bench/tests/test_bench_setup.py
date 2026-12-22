@@ -2234,6 +2234,28 @@ class SshRunTest(SetupFixture):
         self.assertTrue((self.remote_home / "jobs/up/fix-git__fake/result.json").exists())
         self.assertFalse((run_dir / remote.RELAY_TLS).exists())
 
+    def test_an_upgraded_driver_removes_the_sidecars_of_its_cancelled_run(self):
+        relay, _process = self.start_driver(grace=60, delay=60, name="swept")
+        removed = self.remote_home / "removed.txt"
+        docker = self.remote_bin / "docker"
+        docker.unlink()
+        docker.write_text("#!/bin/sh\n"
+                          "case \"$*\" in\n"
+                          "*label=com.docker.compose.project*) echo 'cid_side fix-git__fake__env';;\n"
+                          f"'rm -f '*) echo \"$3\" >> '{removed}';;\n"
+                          "esac\n")
+        docker.chmod(0o755)
+        trial = self.remote_home / "jobs/swept/fix-git__fake"
+        trial.mkdir(parents=True, exist_ok=True)
+        done = subprocess.run(executors.node_argv(relay, "upgrade", "runs/swept/spec.json"), stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(json.loads(done.stdout)["result"], "upgraded", done.stderr)
+        self.assertFalse(removed.exists())
+        session = subprocess.run(executors.node_argv(relay, "attach", "runs/swept/spec.json"), input=b"cancel\n",
+                                 capture_output=True, timeout=60)
+        self.assertEqual(json.loads(session.stdout.splitlines()[-1])["event"], "exit", session.stderr)
+        self.assertIn("cid_side", removed.read_text())
+
     def tunnels(self, *labels):
         """Stand-ins for the executor ends of `ssh -R` tunnels: each answers
         a connection with its label. {label: port}."""
@@ -3824,6 +3846,38 @@ class NetworkSetupTest(SetupFixture):
         self.assertEqual(remote.remove_job_trial_docker(job_dir, run_cmd=fake_run), (2, 1))
         self.assertEqual(removed, [("docker", "rm", "-f", "cid_side", "cid_verifier"),
                                    ("docker", "network", "rm", "nid_side")])
+
+    def test_running_sidecars_are_removed_once_their_run_has_ended(self):
+        runs = Path(self.tmp.name) / "runs"
+        jobs = Path(self.tmp.name) / "jobs"
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        states = {"exited": {remote.HARBOR_PID: str(os.getpid()), remote.HARBOR_EXIT: '{"code": -9}'},
+                  "killed": {remote.HARBOR_PID: str(gone.pid)},
+                  "going": {remote.HARBOR_PID: str(os.getpid())},
+                  "starting": {}}
+        for name, files in states.items():
+            (jobs / name / f"Task__{name}").mkdir(parents=True)
+            (runs / name).mkdir(parents=True)
+            (runs / name / "spec.json").write_text(json.dumps(
+                {"argv": ["harbor", "run", "-o", {"prefix": "", "path": str(jobs)}, "--job-name", name]}))
+            for file, content in files.items():
+                (runs / name / file).write_text(content)
+        (runs / "broken").mkdir()
+        (runs / "broken" / "spec.json").write_text("{")
+        (runs / "broken" / remote.HARBOR_EXIT).write_text("{}")
+        removed = []
+
+        def fake_run(argv, **_kwargs):
+            if argv[1:3] in (["ps", "-a"], ["network", "ls"]):
+                listing = "".join(f"id_{name} task__{name}__env\n" for name in [*states, "foreign"])
+                return subprocess.CompletedProcess(argv, 0, listing, "")
+            removed.append((argv[1], set(argv[3:])))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        self.assertEqual(remote.remove_ended_runs_trial_docker(runs, run_cmd=fake_run), (2, 2))
+        ended = {"id_exited", "id_killed"}
+        self.assertEqual(removed, [("rm", ended), ("network", ended)])
 
     def test_workbench_egress_probe_failure_is_explained(self):
         self.tunnel_ports()

@@ -165,6 +165,16 @@ def claim(run_dir):
         pass
 
 
+def process_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
 def driver_alive(run_dir):
     try:
         os.kill(int((Path(run_dir) / DRIVER_PID).read_text(encoding="ascii")), 0)
@@ -382,13 +392,7 @@ class Harbor:
     def alive(self):
         if self.process is not None:
             return self.process.poll() is None
-        try:
-            os.kill(self.keeper, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            pass
-        return True
+        return process_alive(self.keeper)
 
     def result(self):
         """None while Harbor runs, then {"code": n} or {"error": reason}."""
@@ -641,6 +645,11 @@ def absolute(value):
     return str(Path(value).expanduser().resolve()) if value else value
 
 
+def harbor_argv(spec):
+    return [value["prefix"] + absolute(value["path"]) if isinstance(value, dict) else value
+            for value in spec["argv"]]
+
+
 def run(spec_path):
     os.chdir(os.path.expanduser("~"))
     run_dir = Path(spec_path).resolve().parent
@@ -662,8 +671,7 @@ def run(spec_path):
         emit("error", message="missing credential line")
         return 2
     spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
-    argv = [value["prefix"] + absolute(value["path"]) if isinstance(value, dict) else value
-            for value in spec["argv"]]
+    argv = harbor_argv(spec)
     env = without_host_credentials(os.environ, ()) if spec.get("harness") else dict(os.environ)
     env.update(secret_env)
     # Harbor imports the agent from this node's own runtime.
@@ -964,11 +972,45 @@ def job_directory(argv, cwd=None):
     return Path(cwd or ".") / options["-o"] / options["--job-name"]
 
 
-def remove_job_trial_docker(job_dir, run_cmd=subprocess.run):
+def trial_project_prefixes(job_dir):
     try:
-        prefixes = tuple(compose_project_name(path.name) + "__" for path in Path(job_dir).iterdir() if path.is_dir())
+        return tuple(compose_project_name(path.name) + "__" for path in Path(job_dir).iterdir() if path.is_dir())
     except (OSError, TypeError):
-        return 0, 0
+        return ()
+
+
+def harbor_ended(run_dir):
+    if (run_dir / HARBOR_EXIT).is_file():
+        return True
+    try:
+        pid = int((run_dir / HARBOR_PID).read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        return False
+    return not process_alive(pid)
+
+
+def ended_job_directories(runs_dir):
+    directories = []
+    for spec_path in Path(runs_dir).glob("*/spec.json"):
+        if not harbor_ended(spec_path.parent):
+            continue
+        try:
+            directories.append(job_directory(harbor_argv(json.loads(spec_path.read_text(encoding="utf-8")))))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return directories
+
+
+def remove_job_trial_docker(job_dir, run_cmd=subprocess.run):
+    return remove_trial_docker(trial_project_prefixes(job_dir), run_cmd)
+
+
+def remove_ended_runs_trial_docker(runs_dir, run_cmd=subprocess.run):
+    prefixes = tuple(prefix for job_dir in ended_job_directories(runs_dir) for prefix in trial_project_prefixes(job_dir))
+    return remove_trial_docker(prefixes, run_cmd)
+
+
+def remove_trial_docker(prefixes, run_cmd=subprocess.run):
     if not prefixes:
         return 0, 0
     removed_containers = 0
@@ -1008,6 +1050,16 @@ def remove_job_trial_docker(job_dir, run_cmd=subprocess.run):
     return removed_containers, removed_networks
 
 
+def clean_trial_docker(run_dir, own_job_dir=None):
+    removed = [remove_job_trial_docker(own_job_dir)]
+    if run_dir is not None:
+        removed.append(remove_ended_runs_trial_docker(Path(run_dir).parent))
+    removed.append(prune_orphan_trial_docker())
+    containers, networks = (sum(counts) for counts in zip(*removed))
+    if containers or networks:
+        emit("docker_prune", containers=containers, networks=networks)
+
+
 def run_harbor(spec, argv, env, stop, hung_up, egress, cwd, prepare, finish, run_dir, control, handoff):
 
     def finishing():
@@ -1016,10 +1068,7 @@ def run_harbor(spec, argv, env, stop, hung_up, egress, cwd, prepare, finish, run
                 beating("finish", stop, finish)
             except Exception as exc:  # the run's outcome is reported regardless
                 print(f"清理失败：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-        removed_c, removed_n = remove_job_trial_docker(job_directory(argv, cwd))
-        pruned_c, pruned_n = prune_orphan_trial_docker()
-        if removed_c or removed_n or pruned_c or pruned_n:
-            emit("docker_prune", containers=removed_c + pruned_c, networks=removed_n + pruned_n)
+        clean_trial_docker(run_dir, job_directory(argv, cwd))
 
     if prepare is not None:
         try:
@@ -1044,9 +1093,7 @@ def run_harbor(spec, argv, env, stop, hung_up, egress, cwd, prepare, finish, run
             if stop.is_set():  # cancelled (or no session came back) while pulling
                 finishing()
                 return cancelled_exit(run_dir)
-    pruned_c, pruned_n = prune_orphan_trial_docker()
-    if pruned_c or pruned_n:
-        emit("docker_prune", containers=pruned_c, networks=pruned_n)
+    clean_trial_docker(run_dir)
     directory = run_dir or Path(tempfile.mkdtemp(prefix="metacodes-bench-harbor-"))
     try:
         try:
@@ -1173,7 +1220,8 @@ def take_over(spec_path, report):
     harbor = Harbor(run_dir, state["keeper"], state["harbor"], state["log_offset"])
     try:
         watch_sessions(control, stop, hung_up)
-        code = follow(harbor, stop, hung_up, run_dir, control, handoff, lambda: None, spec.get("worker_results"))
+        code = follow(harbor, stop, hung_up, run_dir, control, handoff,
+                      lambda: clean_trial_docker(run_dir, job_directory(harbor_argv(spec))), spec.get("worker_results"))
         return 0 if code is None else code
     finally:
         control.close()
