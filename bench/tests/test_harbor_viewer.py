@@ -958,7 +958,7 @@ class ServerTest(unittest.TestCase):
             with patch.object(wb.library, "maybe_sync") as sync, patch.object(wb, "_openrouter_models") as prices:
                 queue = json.loads(self.get("/api/jobs?view=queue")[2])
                 self.assertEqual(queue["profiles"][0]["status"], "running")
-                self.assertNotIn("tasks", queue["profiles"][0]["items"][0])
+                self.assertEqual(queue["profiles"][0]["items"], [{"status": "running", "model": "m"}])
                 runs.assert_not_called()
                 prices.assert_not_called()
                 sync.assert_not_called()
@@ -2503,7 +2503,7 @@ ctx.api = async () => {
         items: [{ submission: 's1', suite: 'fh', suite_name: 'FH', model: 'm1', tasks: ['t1'], job: { name: 'j1', planned: 1 } }],
         summary },
       { id: 'p2', name: 'P2', status: 'running', models: ['m2'], features: [], metacodes: { label: '0.13' },
-        items: [{ submission: 's1', suite: 'fh', suite_name: 'FH', model: 'm2', tasks: ['t1'], job: { name: 'j2', planned: 1 } }],
+        items: [{ submission: 's1', suite: 'fh', suite_name: 'FH', model: 'm2', status: 'running', tasks: ['t1'], job: { name: 'j2', planned: 1 } }],
         summary },
     ],
   };
@@ -2511,9 +2511,9 @@ ctx.api = async () => {
 (async () => {
   const ov = await vm.runInContext('renderOverview', ctx)();
   const queue = walk(ov).filter((n) => n.className === 'home-lane-row');
-  const picker = walk(ov).find((n) => n.attrs?.['aria-label'] === 'MetaCodes 版本与模型');
+  const picker = walk(ov).find((n) => n.attrs?.['aria-label'] === 'MetaCodes 版本');
   const initial = queue[0].textContent;
-  picker.value = JSON.stringify(['p1', 'm1']);
+  picker.value = 'p1';
   picker.dispatch('change');
   const history = walk(ov).find((n) => n.className === 'home-lane-row').textContent;
   if (queue.length !== 1 || !initial.includes('运行中') || !history.includes('在队列中') || !history.includes('空闲'))
@@ -2524,8 +2524,8 @@ ctx.api = async () => {
     box.dispatch('change');
   };
   checkProfile();
-  const activePicker = walk(ov).find((n) => n.attrs?.['aria-label'] === 'MetaCodes 版本与模型');
-  activePicker.value = JSON.stringify(['p2', 'm2']);
+  const activePicker = walk(ov).find((n) => n.attrs?.['aria-label'] === 'MetaCodes 版本');
+  activePicker.value = 'p2';
   activePicker.dispatch('change');
   checkProfile();
   const hasDock = walk(ov).some((n) => n.className === 'compare-dock');
@@ -3707,11 +3707,52 @@ ctx.api = async () => { fetches += 1; return payload; };
 """)
         self.assertEqual(result["fetches"], 1)
         self.assertEqual(len(result["initial"]), 2)
-        self.assertIn("model-ds", result["initial"][0])
         self.assertIn("33%", result["initial"][0])
-        self.assertIn("均分 0.85", result["initial"][1])
+        self.assertIn("该模型暂无评测结果", result["initial"][1])
         self.assertEqual(result["onlyInvalid"], result["initial"][:1])
         self.assertEqual(result["restored"], result["initial"])
+
+    def test_overview_model_switch_applies_to_every_agent(self):
+        result = self._run_js("""
+const walk = (n, acc = []) => { acc.push(n); for (const c of n.children || []) walk(c, acc); return acc; };
+const summary = (pass) => ({ counts: { pass, fail: 10 - pass }, trials: 10, valid: 10, one_shot_pass_rate: pass / 10 });
+const profile = (id, harness, version, scores, running) => {
+  const by_model = Object.entries(scores).map(([model, pass]) => ({ model, summary: summary(pass) }));
+  return {
+    id, name: id, harness: { name: harness, version }, status: running ? 'running' : 'finished', features: [],
+    last_run_at: running ? '2026-12-22' : '2026-12-01', models: Object.keys(scores), summary: summary(0), by_model,
+    by_suite: [{ suite: 'tb', suite_name: 'TB', summary: summary(0), by_model }],
+    items: Object.keys(scores).map((model) => ({
+      submission: 's', suite: 'tb', model, status: model === running ? 'running' : 'finished', job: { name: `${id}-${model}`, planned: 10 },
+    })),
+  };
+};
+ctx.api = async () => ({ jobs: [], runs: [], profiles: [
+  profile('codex-1', 'codex', '1', { old: 1, new: 2 }, 'new'),
+  profile('claude-2', 'claude-code', '2', { new: 4 }, 'new'),
+  profile('claude-1', 'claude-code', '1', { old: 3 }),
+  profile('pi-1', 'pi', '1', { new: 5 }),
+] });
+(async () => {
+  const root = await vm.runInContext('renderOverview', ctx)();
+  const find = (match) => walk(root).filter(match);
+  const click = (label) => find((n) => n.tagName === 'button' && n.textContent.startsWith(label))[0].dispatch('click');
+  const scores = () => Object.fromEntries(find((n) => n.className === 'home-lane-row').map((row) => [
+    walk(row).find((n) => n.className === 'home-link').textContent,
+    walk(row).find((n) => n.className === 'home-scores').textContent.match(/[0-9]+%|该模型暂无评测结果/)[0],
+  ]));
+  const initial = scores();
+  click('old');
+  const switched = scores();
+  vm.runInContext("state.selected.add('codex-1').add('claude-1')", ctx);
+  click('old');
+  const compared = find((n) => n.tagName === 'a' && n.textContent.includes('版本对比台'))[0].href;
+  console.log(JSON.stringify({ initial, switched, compared }));
+})();
+""")
+        self.assertEqual(result["initial"], {"Codex CLI": "20%", "Claude Code": "40%", "Pi": "50%"})
+        self.assertEqual(result["switched"], {"Codex CLI": "10%", "Claude Code": "30%", "Pi": "该模型暂无评测结果"})
+        self.assertEqual(result["compared"], "#/compare/codex-1-old,claude-1-old")
 
     def test_profile_anomaly_radar_conditional_metrics_and_tool_hotspots(self):
         result = self._run_js("""
@@ -3855,17 +3896,15 @@ ctx.api = async () => mode === 'overview' ? { jobs: [], runs: [], profiles: [pro
 (async () => {
   const ovRoot = await vm.runInContext('renderOverview', ctx)();
   const row = () => walk(ovRoot).find((n) => n.className === 'home-lane-row');
-  const picker = walk(row()).find((n) => n.tagName === 'select');
   const rowB = row().textContent;
   profileRow.status = 'queued';
   profileRow.items[1].status = 'pending';
   const queuedRow = walk(await vm.runInContext('renderOverview', ctx)()).find((n) => n.className === 'home-lane-row').textContent;
-  picker.value = JSON.stringify(['prof-mixed', 'model-a']);
-  picker.dispatch('change');
+  walk(ovRoot).find((n) => n.tagName === 'button' && n.textContent.startsWith('model-a')).dispatch('click');
   const rowA = row().textContent;
-  const filteredModels = ['无效 > 20%', '浪费 > 50%', 'TTFT P95'].map((label) => {
+  const filteredRows = ['无效 > 20%', '浪费 > 50%', 'TTFT P95'].map((label) => {
     walk(ovRoot).find((n) => n.tagName === 'button' && n.textContent.startsWith(label)).dispatch('click');
-    return walk(row()).find((n) => (n.className || '').includes('home-slice')).textContent;
+    return row().textContent;
   });
   const emptySuiteSlice = vm.runInContext('profileSuiteSlice', ctx)(profileRow, 'sw', 'model-b');
 
@@ -3875,15 +3914,15 @@ ctx.api = async () => mode === 'overview' ? { jobs: [], runs: [], profiles: [pro
   modelBChip.dispatch('click');
   const profBanner = walk(profRoot).find((n) => n.className === 'profile-banner').textContent;
   const profRadars = walk(profRoot).filter((n) => (n.className || '').split(' ').includes('radar-card')).map((n) => n.textContent);
-  console.log(JSON.stringify({ rowA, rowB, queuedRow, filteredModels, emptySuiteSlice, profBanner, profRadars }));
+  console.log(JSON.stringify({ rowA, rowB, queuedRow, filteredRows, emptySuiteSlice, profBanner, profRadars }));
 })();
 """)
         self.assertIn("50%", result["rowA"])
         self.assertNotIn("50%", result["rowB"])
         self.assertIn("暂无评测结果", result["rowB"])
         self.assertIn("暂无评测结果", result["queuedRow"])
-        for model in result["filteredModels"]:
-            self.assertIn("model-a", model)
+        for row in result["filteredRows"]:
+            self.assertIn("50%", row)
         self.assertIsNone(result["emptySuiteSlice"])
         self.assertNotIn("50%", result["profBanner"])
         self.assertNotIn("$8.00", result["profBanner"])

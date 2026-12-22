@@ -105,7 +105,7 @@ def _queue_profile(profile):
         card["harness"] = _fields(profile["harness"], "name", "version")
     card["models"] = sorted({i["model"] for i in profile["items"] if i.get("model")})
     card["last_run_at"] = max((i.get("started_at") or "" for i in profile["items"]), default="")
-    card["items"] = [_fields(i, "status", "pause_requested", "start_at") for i in profile["items"]]
+    card["items"] = [_fields(i, "status", "pause_requested", "start_at", "model", "started_at") for i in profile["items"]]
     return card
 
 
@@ -127,8 +127,8 @@ def _overview_profile(profile):
                          "rounds": [{**_fields(r, "date", "in_progress"), **scores(r)} for r in s.get("rounds") or []]}
                         for s in profile["by_suite"]]
     for item, source in zip(card["items"], profile["items"]):
-        item.update(_fields(source, "submission", "suite", "suite_name", "model", "run", "previous_runs",
-                            "resumed_runs", "attempts", "started_at", "authoritative"))
+        item.update(_fields(source, "submission", "suite", "suite_name", "run", "previous_runs",
+                            "resumed_runs", "attempts", "authoritative"))
         item["task_count"] = len(source.get("tasks") or [])
         if "job" in source:
             item["job"] = _fields(source["job"], "name", "planned", "started_at")
