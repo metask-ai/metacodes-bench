@@ -3856,10 +3856,13 @@ ctx.api = async () => mode === 'overview' ? { jobs: [], runs: [], profiles: [pro
   const ovRoot = await vm.runInContext('renderOverview', ctx)();
   const row = () => walk(ovRoot).find((n) => n.className === 'home-lane-row');
   const picker = walk(row()).find((n) => n.tagName === 'select');
-  const rowA = row().textContent;
-  picker.value = JSON.stringify(['prof-mixed', 'model-b']);
-  picker.dispatch('change');
   const rowB = row().textContent;
+  profileRow.status = 'queued';
+  profileRow.items[1].status = 'pending';
+  const queuedRow = walk(await vm.runInContext('renderOverview', ctx)()).find((n) => n.className === 'home-lane-row').textContent;
+  picker.value = JSON.stringify(['prof-mixed', 'model-a']);
+  picker.dispatch('change');
+  const rowA = row().textContent;
   const filteredModels = ['无效 > 20%', '浪费 > 50%', 'TTFT P95'].map((label) => {
     walk(ovRoot).find((n) => n.tagName === 'button' && n.textContent.startsWith(label)).dispatch('click');
     return walk(row()).find((n) => (n.className || '').includes('home-slice')).textContent;
@@ -3872,12 +3875,13 @@ ctx.api = async () => mode === 'overview' ? { jobs: [], runs: [], profiles: [pro
   modelBChip.dispatch('click');
   const profBanner = walk(profRoot).find((n) => n.className === 'profile-banner').textContent;
   const profRadars = walk(profRoot).filter((n) => (n.className || '').split(' ').includes('radar-card')).map((n) => n.textContent);
-  console.log(JSON.stringify({ rowA, rowB, filteredModels, emptySuiteSlice, profBanner, profRadars }));
+  console.log(JSON.stringify({ rowA, rowB, queuedRow, filteredModels, emptySuiteSlice, profBanner, profRadars }));
 })();
 """)
         self.assertIn("50%", result["rowA"])
         self.assertNotIn("50%", result["rowB"])
         self.assertIn("暂无评测结果", result["rowB"])
+        self.assertIn("暂无评测结果", result["queuedRow"])
         for model in result["filteredModels"]:
             self.assertIn("model-a", model)
         self.assertIsNone(result["emptySuiteSlice"])

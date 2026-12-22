@@ -1181,6 +1181,7 @@ const agentLabels = new Map([['pi', 'Pi'], ['codex', 'Codex CLI'], ['claude-code
 const agentName = (p) => agentLabels.get(agentKey(p)) || p.harness?.name || profileName(p);
 const agentVersion = (p) => p.harness?.version || versionLabel(p) || profileName(p);
 const sliceKey = ({ p, model }) => JSON.stringify([p.id, model]);
+const modelHasItem = ({ p, model }, status) => (p.items || []).some((i) => i.model === model && i.status === status);
 
 function profileStatusLabel(p, scheduleStatus) {
   const items = p.items || [];
@@ -1205,7 +1206,9 @@ function agentQueue(pairs, compare, redraw, toggleComparison, scheduleStatus, lo
   }
 
   const rows = [...agents].map(([key, options]) => {
-    const running = options.find(({ p }) => profileActive(p));
+    const activeOptions = options.filter(({ p }) => profileActive(p));
+    const running = activeOptions.find((x) => modelHasItem(x, 'running'))
+      || activeOptions.find((x) => modelHasItem(x, 'pending')) || activeOptions[0];
     const selected = options.find((x) => sliceKey(x) === agentSelections.get(key)) || running || options[0];
     const { p, model } = selected;
     const name = agentName(p);
