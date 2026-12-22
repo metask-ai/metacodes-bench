@@ -1921,6 +1921,15 @@ A missing diagnosis or invalid trace without agent activity may need review.
 confirmation, MetaCodes by default. It does not wait for the profiles to
 finish; running attempts are left out. The launch is refused if a confirmed
 trace has changed since the page was loaded.
+
+Each diagnosis also compares the other agents' traces of the same task: one
+valid attempt per agent, a passing one when there is any, exported to `peers/`
+beside the analysis input. The reviewer reads them through separate tools and
+must list them before it submits. They are reference only: citations and the
+critical step still come from the trace under review. The trace details name
+the peers it opened. `fa classify` on the command line covers a single job and
+has no peers. Discovery does not use them either.
+
 Use a standard Linux or macOS workbench with `uv sync` and the analysis
 engine (分析引擎) chosen in the confirmation signed in on it: Claude Code
 (`claude auth login`) or Codex (`codex login` with a ChatGPT account). Either

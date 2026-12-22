@@ -167,6 +167,18 @@ def classify_row(row, taxonomy, override):
     return "wait", "pending"
 
 
+def reference_traces(trials):
+    preference = {"pass": 2, "partial": 1}
+    best = defaultdict(dict)
+    for row in trials:
+        if row["status"] not in data.VALID:
+            continue
+        current = best[row["task"]].get(row["agent"])
+        if current is None or preference.get(row["status"], 0) > preference.get(current["status"], 0):
+            best[row["task"]][row["agent"]] = {k: row[k] for k in ("agent", "job", "trial", "status")}
+    return best
+
+
 def confirmed_jobs(trials, chosen, discover):
     if not isinstance(chosen, dict) or not all(isinstance(names, list) for names in chosen.values()):
         raise ValueError("无效的分析范围")
@@ -175,13 +187,20 @@ def confirmed_jobs(trials, chosen, discover):
         for row in trials
         if row["code"] == "wait" or (discover and row["scannable"])
     }
+    references = reference_traces(trials)
     jobs = {}
     for job, names in chosen.items():
         rows = [analysable.get((job, name)) for name in names if isinstance(name, str)]
         if len(rows) != len(names) or len(set(names)) != len(names) or None in rows:
             raise ValueError("评测数据已变化，请刷新后重新确认")
         if rows:
-            jobs[job] = [{k: row[k] for k in ("trial", "task", "code")} for row in rows]
+            jobs[job] = [
+                {
+                    **{k: row[k] for k in ("trial", "task", "code")},
+                    "peers": [peer for agent, peer in references[row["task"]].items() if agent != row["agent"]],
+                }
+                for row in rows
+            ]
     return jobs
 
 

@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,7 +12,7 @@ import yaml
 
 from bench.harbor.bench import data, fa_board, triage
 from bench.harbor.bench.runner import atomic_json
-from bench.harbor.fa import batch, classify, cli, discover, runner
+from bench.harbor.fa import batch, classify, cli, discover, peers, runner
 from bench.tests.posix_only import POSIX
 
 AUTOFA_RUN = Path(__file__).resolve().parent / "fixtures" / "autofa_run"
@@ -130,6 +131,8 @@ class FaBoardTest(unittest.TestCase):
         plan = fa_board.read(self.root / "fa" / "batches" / state["id"] / "plan.json")
         self.assertEqual(set(plan["jobs"]), {"codex", "pi", "metacodes"})
         self.assertEqual(len(plan["jobs"]["codex"]), 1)
+        self.assertEqual({p["agent"]: (p["trial"], p["status"]) for p in plan["jobs"]["codex"][0]["peers"]},
+                         {"claude-code": ("t__2", "pass"), "pi": ("t__1", "fail"), "metacodes": ("t__1", "pass")})
         self.assertEqual(plan["harness"], "codex")
         atomic_json(self.root / "analysis.json", {"autofa_run_dir": str(self.root)})
         atomic_json(self.root / "detectors.json", [{"name": "pattern"}])
@@ -399,6 +402,86 @@ DIAGNOSIS = {
 }
 
 
+DIRECT_DIAGNOSIS = {
+    "observed_system_failure": "reward 0",
+    "causal_chain": [{"source_type": "other", "event_ref": None, "artifact_ref": None, "claim": "c", "evidence": "e"}],
+    "critical_event": {"event_ref": None, "failure": "f", "why_earliest_unrecovered": "w"},
+    "counterfactual_edit": {"target_event_ref": None, "minimal_edit": "m", "expected_effect": "x", "support": "unknown"},
+    "evidence_support": "insufficient",
+}
+
+
+@unittest.skipUnless(POSIX, "AutoFA 的配置加载器依赖 fcntl")
+class FaPeersTest(unittest.TestCase):
+    def test_reviewer_compares_peers_before_submitting_through_the_autofa_workflow(self):
+        from autofa.taxonomy import agentic_review
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"AUTOFA_HOME": f"{temp}/home"}):
+            directory = runner.results_dir(Path(temp), "classify", "job")
+            exported = export_two_trials("job", None, [], None, store=None, jobs_dir=None, out=directory / "input")
+            shutil.rmtree(exported["dir"] / "layout__done")
+            export_two_trials("peer", None, [], None, store=None, jobs_dir=None, out=directory / "peers")
+            peer = {"agent": "codex", "job": "peer", "trial": "layout__done", "status": "pass"}
+            unread = {**peer, "agent": "pi", "trial": "layout__cutoff", "status": "fail"}
+            peers.save(directory, [{"trial": "layout__cutoff", "peers": [peer, unread]}])
+            work = directory / "autofa"
+            work.mkdir()
+            config = work / "classify.yaml"
+            config.write_text(yaml.safe_dump(classify.autofa_config(exported["dir"], work, 1, 1, "claude")),
+                              encoding="utf-8")
+
+            def session(*, review, system_prompt, **_):
+                tools = {name: call for name, _, _, call in review.specs()}
+                self.assertTrue(system_prompt.endswith(peers.INSTRUCTIONS))
+                tools["update_review_status"](
+                    task_context_checked=True, outcome_checked=True, recovery_checked=True,
+                    counterevidence_checked=True, candidate_leaves=["no_supported_failure"], unresolved_questions=[])
+                submission = {"selected_code": "no_supported_failure", "rationale": "codex finished the file",
+                              "diagnosis": DIRECT_DIAGNOSIS, "citation_ids": [],
+                              "abstention_reason": "insufficient_evidence"}
+                with self.assertRaisesRegex(ValueError, "list_peer_traces"):
+                    tools["submit_classification"](**submission)
+                overview = tools["list_peer_traces"]()["peers"]
+                self.assertEqual([(p["peer"], p["result"], p["steps"]) for p in overview],
+                                 [("codex", "pass", 3), ("pi", "fail", 2)])
+                self.assertIn("Done. The config is written.", tools["read_peer_trace"](peer="codex")["content"])
+                self.assertEqual(tools["search_peer_trace"](peer="codex", query="total MISMATCH")["matches"][0]["step"], 1)
+                with self.assertRaisesRegex(ValueError, "requires inspected evidence"):
+                    tools["submit_classification"](**submission)
+                tools["read_evidence"](field="incident")
+                tools["submit_classification"](**submission)
+                return {"status": "success", "usage": {}}
+
+            with mock.patch.object(agentic_review, "_run_restricted_session", session), \
+                    mock.patch.object(agentic_review, "_preflight_harness", return_value=None), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(classify.run_autofa(config, "claude"), 0)
+            self.assertEqual(classify.write_classifications(directory, exported["dir"], ["layout__cutoff"]), 1)
+            row = json.loads((directory / "classifications.jsonl").read_text(encoding="utf-8"))
+            self.assertEqual(row["rationale"], "codex finished the file")
+            self.assertEqual(row["peers"], [peer])
+
+    def test_long_peer_traces_are_paged_without_losing_steps(self):
+        traces = peers.PeerTraces(Path(), [{"agent": "pi"}])
+        traces.details["pi"] = {"rendered": [f"[{i}]" + "x" * 9000 for i in range(5)]}
+        seen, start = [], 0
+        while start is not None:
+            page = traces.read("pi", start)
+            self.assertLessEqual(len(page["content"]), peers.PAGE_CHARACTERS)
+            seen.extend(part[:3] for part in page["content"].split("\n\n"))
+            start = page["next_start"]
+        self.assertEqual(seen, [f"[{i}]" for i in range(5)])
+        with self.assertRaisesRegex(ValueError, "unknown peer"):
+            traces.read("codex")
+
+    def test_peers_are_exported_outside_the_classified_job(self):
+        peer = {"agent": "pi", "job": "peer", "trial": "t__9", "status": "pass"}
+        rows = [{"trial": trial, "task": "t", "code": "wait", "peers": [peer]} for trial in ("t__1", "t__2")]
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(batch, "materialize") as materialize:
+            batch.export_peers(None, Path(temp), rows)
+            materialize.assert_called_once_with(None, Path(temp) / "peers", "peer", [{**peer, "task": "t"}])
+            self.assertEqual(peers.load(Path(temp)), {"t__1": [peer], "t__2": [peer]})
+
+
 class FaClassifyTest(unittest.TestCase):
     def test_converts_autofa_records(self):
         citations = [
@@ -419,10 +502,10 @@ class FaClassifyTest(unittest.TestCase):
              "causal_chain": ["assumed the oracle is forward", "hidden tests disagree"], "critical_step": 8,
              "counterfactual": "check both paths", "rationale": "cad__a rationale",
              "citations": [{"step": 8, "artifact": None, "quote": "verifier likely calls forward"},
-                           {"step": None, "artifact": "ctrf.json", "quote": "4 of 5 tests failed"}]},
+                           {"step": None, "artifact": "ctrf.json", "quote": "4 of 5 tests failed"}], "peers": []},
             {"trial": "cad__b", "task": "cad", "code": None, "abstained": True,
              "abstention_reason": "insufficient_evidence", "causal_chain": [], "critical_step": None,
-             "counterfactual": None, "rationale": "cad__b rationale", "citations": []},
+             "counterfactual": None, "rationale": "cad__b rationale", "citations": [], "peers": []},
         ])
 
     def test_writes_classifications_from_autofa_run(self):
