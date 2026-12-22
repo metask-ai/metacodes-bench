@@ -1003,6 +1003,14 @@ function detail(r) {
         (f.citations || []).map((c) => div('terminal', (c.artifact || c.step || '') + ' ' + c.quote)),
         f.counterfactual && h('p', '', f.counterfactual),
       ),
+      f.peers?.length > 0 &&
+        div(
+          'flex wrap',
+          small('归因时对照了'),
+          f.peers.map((p) =>
+            link(traceUrl(p), names[agents.indexOf(p.agent)] + (p.status === 'pass' ? ' · 通过' : ' · 未通过')),
+          ),
+        ),
       link('/#/fa/' + encodeURIComponent(r.analysis), '查看分析记录', icon('arrow')),
     );
   }
@@ -1100,6 +1108,7 @@ function start() {
         }),
       ),
       div('note', summary),
+      h('p', 'muted', '归因时会对照同题其他 Agent 的 Trace，每个 Agent 取一条，优先取通过的。'),
       h('p', 'muted', '通过、明确环境故障、待复核及已有归因不重复调用模型归因。'),
       h('label', 'discover', checkbox, discoverText),
       hint,

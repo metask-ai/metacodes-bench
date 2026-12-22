@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterable, List, Optional
 import yaml
 
 from bench.harbor.bench.runner import atomic_json
-from bench.harbor.fa import runner
+from bench.harbor.fa import peers, runner
 
 NO_FAILURE = "no_supported_failure"
 
@@ -104,6 +104,7 @@ def classification(record: Dict[str, Any], trial: str, task: str, steps: Dict[in
         "counterfactual": counterfactual or None,
         "rationale": first.get("rationale") or "",
         "citations": citations,
+        "peers": ((first.get("receipts") or {}).get("session") or {}).get("peer_traces") or [],
     }
 
 
@@ -132,9 +133,12 @@ def write_classifications(directory: Path, job_dir: Path, trials: List[str]) -> 
 
 
 def run_autofa(config: Path, harness: str) -> int:
+    directory = config.parents[1]
+    job = json.loads((directory / "analysis.json").read_text(encoding="utf-8"))["job"]
     from autofa.run_spec import load_autofa_config
     from autofa.taxonomy.cli import run_taxonomy_workflow
-    return run_taxonomy_workflow(load_autofa_config(config, runner.subscription_settings(harness)))
+    with peers.reviewing_with_peers(directory, rollout_trials(directory / "input" / job)):
+        return run_taxonomy_workflow(load_autofa_config(config, runner.subscription_settings(harness)))
 
 
 def prepare(args, root: Path, store, jobs_dir: Path) -> Path:

@@ -3,12 +3,13 @@ from __future__ import annotations
 import sys
 import tempfile
 import traceback
+from collections import defaultdict
 from pathlib import Path
 
 from bench.harbor.bench import data
 from bench.harbor.bench.fa_board import read
 from bench.harbor.bench.runner import acquire_worker_lock, atomic_json, release_worker_lock, settings
-from bench.harbor.fa import classify, discover, runner
+from bench.harbor.fa import classify, discover, peers, runner
 from bench.harbor.store import config as store_config
 from bench.harbor.store import export
 from bench.harbor.store.backend import Store
@@ -30,10 +31,21 @@ def materialize(store, out, job, rows):
     return {"dir": directory, "tasks": tasks, "trials": trials}
 
 
+def export_peers(store, directory, rows):
+    traces = defaultdict(dict)
+    for row in rows:
+        for peer in row["peers"]:
+            traces[peer["job"]][peer["trial"]] = {**peer, "task": row["task"]}
+    for job, chosen in traces.items():
+        materialize(store, directory / "peers", job, list(chosen.values()))
+    peers.save(directory, rows)
+
+
 def classify_job(store, root, job, rows, harness):
     directory = runner.results_dir(root, "classify", job)
     try:
         exported = materialize(store, directory / "input", job, rows)
+        export_peers(store, directory, rows)
         classify.update(directory, tasks=exported["tasks"], trials=exported["trials"])
         if classify.run_prepared(directory, job, 2, harness) != 0:
             return False
