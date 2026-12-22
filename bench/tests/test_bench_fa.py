@@ -49,6 +49,7 @@ class FaBoardTest(unittest.TestCase):
                         for a in fa_board.AGENTS]
         self.views = {a: {"name": a, "rows": [run("t", "fail", 1)]} for a in fa_board.AGENTS}
         self.views["claude-code"]["rows"][0].update(status="invalid", cause="provider: 429")
+        self.views["claude-code"]["rows"].append(run("t", "pass", 2))
         self.views["codex"]["rows"].append(run("t", "invalid", 2))
         self.views["metacodes"]["rows"][0].update(status="pass")
         self.wb.profile_records.return_value = self.records
@@ -71,33 +72,56 @@ class FaBoardTest(unittest.TestCase):
             exported = batch.materialize(None, out, "job", [run("t", "fail", 1)])
         self.assertEqual(cli.trial_dirs(exported["dir"]), [out / "job" / "t__1"])
 
-    def test_gate_and_review_do_not_mix_trials_with_the_same_name(self):
-        initial = self.board.matrix()
-        self.assertEqual([r["code"] for r in initial["trials"]], ["EXT-SF", "wait", "review", "OWN-IF", "pass"])
-        self.records[0]["items"][0]["status"] = "running"
-        with self.assertRaisesRegex(ValueError, "等待"):
-            self.board.start({"signature": initial["signature"]})
-        self.records[0]["items"][0]["status"] = "finished"
-        self.views["codex"]["rows"].append(run("new", "pass", 1))
-        self.assertIn("不一致", self.board.matrix()["blocked"])
-        self.views["codex"]["rows"].pop()
+    def test_review_does_not_mix_trials_with_the_same_name(self):
+        def codes():
+            return [r["code"] for r in self.board.matrix()["trials"]]
+
+        self.assertEqual(codes(), ["EXT-SF", "pass", "wait", "review", "OWN-IF", "pass"])
         self.wb.trial.return_value = {"row": {"status": "fail"}}
         review = {"job": "pi", "trial": "t__1", "code": "TOOL-MT"}
         self.board.review(review)
-        self.assertEqual([r["code"] for r in self.board.matrix()["trials"]][1:4], ["wait", "review", "TOOL-MT"])
-        with self.assertRaisesRegex(ValueError, "已变化"):
-            self.board.start({"signature": initial["signature"]})
+        self.assertEqual(codes()[2:5], ["wait", "review", "TOOL-MT"])
         self.board.review({**review, "code": None})
-        self.assertEqual(self.board.matrix()["signature"], initial["signature"])
+        self.assertEqual(codes()[4], "OWN-IF")
+
+    def test_board_keeps_only_tasks_every_agent_has_a_valid_result_for(self):
+        self.records[0]["items"][0]["status"] = "running"
+        self.views["codex"]["rows"].append(run("ahead", "pass", 1))
+        for agent in fa_board.AGENTS:
+            status = "running" if agent == "pi" else "invalid" if agent == "metacodes" else "pass"
+            self.views[agent]["rows"].append(run("unfinished", status, 1))
+        board = self.board.matrix()
+        self.assertEqual({r["task"] for r in board["trials"]}, {"t"})
+        self.assertEqual(board["grades"]["t"]["agents"]["claude-code"], {"level": "all", "passes": 1, "scored": 1})
+        self.assertEqual(board["incomplete"],
+                         {"ahead": ["claude-code", "pi", "metacodes"], "unfinished": ["pi", "metacodes"]})
+        self.assertNotIn("等待", board["blocked"])
+
+    def test_priority_compares_metacodes_with_the_stable_agents(self):
+        def priority(metacodes, *peers):
+            results = dict(zip(fa_board.AGENTS, (*peers, metacodes)))
+            grades, _ = fa_board.grade_tasks([{"task": "t", "agent": agent, "status": status}
+                                              for agent, statuses in results.items() for status in statuses])
+            return grades["t"]["priority"]
+
+        stable, flaky, failing = ("pass", "pass"), ("pass", "fail"), ("timeout", "partial")
+        self.assertEqual(priority(failing, stable, stable, stable), "P0")
+        self.assertEqual(priority(flaky, stable, stable, flaky), "P0")
+        self.assertEqual(priority(failing, stable, flaky, failing), "P1")
+        self.assertEqual(priority(failing, flaky, flaky, failing), "P2")
+        self.assertEqual(priority((*stable, "invalid", "running"), failing, failing, failing), "P3")
 
     @unittest.skipUnless(POSIX, "AutoFA 依赖 fcntl")
     @mock.patch("bench.harbor.bench.fa_board.subprocess.Popen")
     def test_batch_classifies_only_pending_and_scans_existing_labels_and_passes(self, popen):
         popen.return_value.poll.return_value = None
-        request = {"signature": self.board.matrix()["signature"], "discover": True}
+        request = {"jobs": {"codex": ["t__1"], "pi": ["t__1"], "metacodes": ["t__1"]}, "discover": True}
         with self.assertRaisesRegex(ValueError, "未知的分析引擎"):
             self.board.start(request)
         request["harness"] = "codex"
+        for stale in ({"codex": ["t__2"]}, {"codex": ["t__1", "t__1"]}, {"gone": ["t__1"]}):
+            with self.assertRaisesRegex(ValueError, "已变化"):
+                self.board.start({**request, "jobs": stale})
         state = self.board.start(request)
         self.assertEqual(state["harness"], "codex")
         with self.assertRaisesRegex(ValueError, "已有分析"):

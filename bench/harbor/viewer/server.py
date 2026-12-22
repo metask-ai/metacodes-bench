@@ -51,7 +51,7 @@ SECURITY_HEADERS = (
 
 
 # A profile run lists task names for every dataset; other bodies are small.
-POST_LIMITS = {"/api/profiles/run": 512 * 1024}
+POST_LIMITS = {"/api/profiles/run": 512 * 1024, "/api/fa/start": 512 * 1024}
 POST_LIMIT = 16384
 CHANGE_PING_S = 15.0
 

@@ -17,6 +17,7 @@ const icons = {
   wait: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
   scope: 'M3 4h18v16H3zM8 4v16M3 10h18M3 15h18',
   duel: 'M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4',
+  grade: 'M4 6h16M4 12h11M4 18h6',
   steps: 'M4 4h16v16H4zM12 4v16M7 8h2m6 0h2M7 12h2m6 0h2',
   graph: 'M4 18V9m5 9V4m6 14v-7m5 7V7',
   waves: 'M2 12h4l3-8 5 16 3-8h5',
@@ -44,12 +45,28 @@ const gaps = {
   excluded: '环境影响',
   missing: '缺测 / 无效',
 };
+const priorities = {
+  P0: 'MetaCodes 未稳定通过，其他至少两个稳定通过',
+  P1: 'MetaCodes 未稳定通过，其他只有一个稳定通过',
+  P2: 'MetaCodes 未稳定通过，其他都没有稳定通过',
+  P3: 'MetaCodes 稳定通过',
+};
+const levels = {
+  all: ['稳定通过', 'pass'],
+  some: ['部分通过', 'env'],
+  none: ['全部未通过', 'harness'],
+};
+const metacodes = agents.indexOf('metacodes');
+const peerAgents = [0, 1, 2, 3].filter((a) => a !== metacodes);
+const gradeColumns = [metacodes, ...peerAgents];
 const app = document.getElementById('app'),
   modal = document.querySelector('dialog');
 let board,
+  traces = [],
   rows = [],
   patterns = [],
-  view = 1,
+  scope = emptyScope(),
+  view = 0,
   axis = 'tasks',
   sort = 'default',
   target = 3,
@@ -64,7 +81,7 @@ const fmt = (n) => String(n).padStart(2, '0');
 const pct = (n, total) => (total ? Math.round((n * 100) / total) + '%' : '—');
 const cat = (r) => board.taxonomy[r.code]?.category || r.code;
 const label = (r) => board.taxonomy[r.code]?.name_zh || categories[cat(r)];
-const count = (k, items = board.trials) => items.filter((r) => cat(r) === k).length;
+const count = (k, items = traces) => items.filter((r) => cat(r) === k).length;
 const keys = () => Object.keys(categories).filter((k) => count(k));
 const title = (r) => r.task + ' · 第 ' + r.attempt + ' 次';
 const traceUrl = (r) => '/#/job/' + encodeURIComponent(r.job) + '/' + encodeURIComponent(r.trial);
@@ -150,10 +167,38 @@ function popup(text, content, short = false) {
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
 }
+function emptyScope() {
+  return { priority: new Set(), levels: agents.map(() => new Set()) };
+}
+const scoped = () => scope.priority.size > 0 || scope.levels.some((set) => set.size);
+const levelOf = (task, a) => board.grades[task].agents[agents[a]].level;
+const allows = (set, value) => !set.size || set.has(value);
+function gradedTasks(facet) {
+  return Object.keys(board.grades).filter(
+    (task) =>
+      (facet === 'priority' || allows(scope.priority, board.grades[task].priority)) &&
+      scope.levels.every((set, a) => facet === a || allows(set, levelOf(task, a))),
+  );
+}
+function toggle(set, value) {
+  if (!set.delete(value)) set.add(value);
+  rescope();
+}
+function clearScope() {
+  scope = emptyScope();
+  rescope();
+}
+function rescope() {
+  criteria = {};
+  prepare();
+  render();
+}
 function prepare() {
+  const tasks = new Set(gradedTasks());
+  traces = board.trials.filter((r) => tasks.has(r.task));
   const grouped = new Map(),
     lookup = new Map();
-  for (const r of board.trials) {
+  for (const r of traces) {
     r.a = agents.indexOf(r.agent);
     r.key = JSON.stringify([r.job, r.trial]);
     lookup.set(r.key, r);
@@ -192,9 +237,10 @@ function prepare() {
   selected = lookup.get(selected?.key);
 }
 function matches(r) {
-  const { kind, code, agent, pattern } = criteria;
+  const { kind, code, agent, pattern, task } = criteria;
   return (
     r &&
+    (!task || r.task === task) &&
     (!kind || cat(r) === kind) &&
     (!code || code === r.code) &&
     (agent == null || r.a === agent) &&
@@ -210,7 +256,7 @@ function outcome(row) {
   if (cat(a) === 'pass') return cat(b) === 'pass' ? 'both' : 'gain';
   return cat(b) === 'pass' ? 'loss' : 'failed';
 }
-const canDiscover = () => board.trials.some((r) => r.scannable && r.code !== 'pass');
+const canDiscover = (items) => items.some((r) => r.scannable && r.code !== 'pass');
 const profileIds = () => Object.fromEntries(board.sources.map((s) => [s.agent, s.profile]));
 const passed = (row) => count('pass', row.cells.filter(Boolean));
 function visible() {
@@ -233,7 +279,7 @@ function filter(next) {
 function filters() {
   return div(
     'filters',
-    button(!Object.keys(criteria).length ? 'active' : '', () => filter({}), '全部', h('em', '', board.trials.length)),
+    button(!Object.keys(criteria).length ? 'active' : '', () => filter({}), '全部', h('em', '', traces.length)),
     keys().map((k) =>
       button(
         criteria.kind === k ? 'active' : '',
@@ -253,7 +299,7 @@ function selection() {
     h(
       'span',
       '',
-      [gaps[c.gap], names[c.agent], categories[c.kind], c.code, patterns.find((p) => p.key === c.pattern)?.name]
+      [c.task, gaps[c.gap], names[c.agent], categories[c.kind], c.code, patterns.find((p) => p.key === c.pattern)?.name]
         .filter(Boolean)
         .join(' · '),
       '　',
@@ -324,7 +370,7 @@ function matrix(data, order = [0, 1, 2, 3]) {
   return h('table', 'matrix', h('thead', '', head), h('tbody', '', body));
 }
 function distribution() {
-  const total = board.trials.length,
+  const total = traces.length,
     ks = keys();
   const dial = div('dial', div('', bold(total), small('条 Trace')));
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -359,7 +405,7 @@ function distribution() {
   });
   dial.prepend(svg);
   const tracks = names.map((_, a) => {
-    const set = board.trials.filter((r) => r.a === a),
+    const set = traces.filter((r) => r.a === a),
       num = count('pass', set);
     const bars = ks
       .filter((k) => count(k, set))
@@ -389,7 +435,7 @@ function distribution() {
 }
 function pivot() {
   const sets = new Map();
-  for (const r of board.trials.filter(matches)) {
+  for (const r of traces.filter(matches)) {
     if (!sets.has(r.code)) sets.set(r.code, []);
     sets.get(r.code).push(r);
   }
@@ -420,6 +466,152 @@ function pivot() {
         button('sum', () => drill(null), bold(set.length)),
       );
     }),
+  );
+}
+function facet(set, value, name, tone, n) {
+  const on = set.has(value);
+  const b = color(
+    button('facet' + (on ? ' on' : ''), () => toggle(set, value), dot(tone), name, h('em', '', n)),
+    tone,
+  );
+  b.setAttribute('aria-pressed', on);
+  return b;
+}
+function priorityCards() {
+  const tasks = gradedTasks('priority');
+  return div(
+    'priorities',
+    Object.entries(priorities).map(([id, text]) => {
+      const members = new Set(tasks.filter((task) => board.grades[task].priority === id));
+      const waiting = board.trials.filter((r) => r.a === metacodes && r.code === 'wait' && members.has(r.task)).length;
+      const on = scope.priority.has(id);
+      const b = button(
+        'priority ' + id + (on ? ' on' : ''),
+        () => toggle(scope.priority, id),
+        h('span', 'between', h('span', 'level', id), h('span', '', bold(members.size), ' 题')),
+        h('span', 'reason', text),
+        small('MetaCodes 待分析 ' + waiting + ' 条'),
+      );
+      b.setAttribute('aria-pressed', on);
+      return b;
+    }),
+  );
+}
+function levelFilters() {
+  return div(
+    'facets',
+    gradeColumns.map((a) => {
+      const tasks = gradedTasks(a);
+      return div(
+        'facetrow',
+        actor(a),
+        Object.entries(levels).map(([id, [name, tone]]) =>
+          facet(scope.levels[a], id, name, tone, tasks.filter((task) => levelOf(task, a) === id).length),
+        ),
+      );
+    }),
+  );
+}
+function byGrade(x, y) {
+  const severity = { none: 0, some: 1, all: 2 };
+  const stablePeers = (task) => peerAgents.filter((a) => levelOf(task, a) === 'all').length;
+  return (
+    board.grades[x].priority.localeCompare(board.grades[y].priority) ||
+    severity[levelOf(x, metacodes)] - severity[levelOf(y, metacodes)] ||
+    stablePeers(y) - stablePeers(x) ||
+    x.localeCompare(y)
+  );
+}
+function openTask(task, agent) {
+  view = 3;
+  selected = other = null;
+  filter({ task, agent });
+}
+function gradeTable() {
+  const tasks = gradedTasks().sort(byGrade);
+  if (!tasks.length)
+    return div(
+      'empty stack',
+      '没有符合当前组合的题目',
+      button('btn', clearScope, '清除筛选'),
+    );
+  const head = h(
+    'tr',
+    '',
+    h('th', '', '题目'),
+    gradeColumns.map((a) => h('th', '', actor(a))),
+    h('th', '', '四者待分析'),
+  );
+  const body = tasks.map((task) => {
+    const grade = board.grades[task];
+    const cells = gradeColumns.map((a) => {
+      const { level, passes, scored } = grade.agents[agents[a]];
+      const [name, tone] = levels[level];
+      const b = button(
+        'cell',
+        () => openTask(task, a),
+        h('span', 'mobile', names[a]),
+        h('span', 'value', dot(tone), name, small(passes + '/' + scored)),
+      );
+      b.setAttribute('aria-label', names[a] + ' · ' + task + ' · ' + name + ' · 有效尝试通过 ' + passes + '/' + scored);
+      return h('td', '', color(b, tone));
+    });
+    const waiting = count('wait', traces.filter((r) => r.task === task));
+    return h(
+      'tr',
+      '',
+      h('td', 'name', h('span', 'level ' + grade.priority, grade.priority), task),
+      cells,
+      h('td', 'ratio', bold(waiting), ' 条'),
+    );
+  });
+  return h('table', 'matrix', h('thead', '', head), h('tbody', '', body));
+}
+function grading() {
+  return [
+    priorityCards(),
+    div(
+      'panel gradefilter',
+      div('between wrap', h('h2', '', '按各 Agent 通过情况筛选'), small('同一行多选为「或」，不同行之间为「且」')),
+      levelFilters(),
+    ),
+    div(
+      'results',
+      div(
+        'between wrap toolbar',
+        h('h2', '', '题目 ', h('em', '', gradedTasks().length)),
+        small('通过数 / 有效尝试数 · 无效和运行中的尝试不计入'),
+      ),
+      div('panel gridbox', gradeTable()),
+    ),
+  ];
+}
+function scopeText() {
+  const parts = [...scope.priority].sort();
+  scope.levels.forEach((set, a) => {
+    if (set.size) parts.push(names[a] + ' ' + [...set].map((id) => levels[id][0]).join('或'));
+  });
+  return parts.join(' · ') || '全部共同题目';
+}
+function scopeStrip() {
+  if (!scoped()) return null;
+  return div(
+    'pending between',
+    '范围：' + scopeText() + ' · ' + gradedTasks().length + ' / ' + Object.keys(board.grades).length + ' 题',
+    button('link', clearScope, '清除', icon('x')),
+  );
+}
+function showIncomplete() {
+  popup(
+    '未纳入分级的题目',
+    div(
+      'pad stack',
+      h('p', 'muted', '下列题目还有 Agent 没跑出有效结果（尚未运行、运行中，或只有环境、供应商等无效结果），补齐后会自动纳入。'),
+      Object.entries(board.incomplete).map(([task, missing]) =>
+        div('note', bold(task), h('p', '', '缺：' + missing.map((agent) => names[agents.indexOf(agent)]).join('、'))),
+      ),
+    ),
+    true,
   );
 }
 function overview() {
@@ -830,52 +1022,74 @@ function detail(r) {
   );
 }
 function start() {
-  const n = count('wait');
+  const pendingAgents = agents.map((_, a) => a).filter((a) => traces.some((r) => r.a === a && r.code === 'wait'));
+  const chosen = new Set(pendingAgents.includes(metacodes) || !pendingAgents.length ? [metacodes] : pendingAgents);
   let harness = board.refresh?.harness || 'claude';
   const engine = () => harnesses.find(([id]) => id === harness)[1];
   const summary = h('span', '');
   const hint = small('');
-  const describe = () => {
-    summary.textContent =
-      (n ? '将调用 ' + engine() + ' 归因本组全部 ' + n + ' 条待分析记录。' : '本组已无待分析记录，可单独探索错误模式。') +
-      '将消耗工作台上 ' + engine() + ' 的订阅额度。筛选仅影响显示。';
-    hint.textContent =
-      '探索会额外调用 ' + engine() + '。选取成功和失败样本较充足的一份作业探索一轮，再将检测器应用到其他作业。';
-  };
-  describe();
+  const discoverText = h('span', '');
+  const error = small('');
   const checkbox = h('input', '');
   checkbox.type = 'checkbox';
-  checkbox.checked = canDiscover();
-  checkbox.disabled = !checkbox.checked || !n;
-  const error = small('');
-  const launch = button(
-    'btn primary',
-    async () => {
-      launch.disabled = true;
-      try {
-        board.refresh = await api('/api/fa/start', {
-          suite: board.suite,
-          model: board.model,
-          signature: board.signature,
-          profiles: profileIds(),
-          discover: checkbox.checked,
-          harness,
-        });
-        modal.close();
-        render();
-        monitor();
-      } catch (e) {
-        error.textContent = e.message;
-        launch.disabled = false;
-      }
-    },
-    '确认开始分析',
-  );
+  const chosenTraces = () => traces.filter((r) => chosen.has(r.a));
+  const targets = () => chosenTraces().filter((r) => r.code === 'wait' || (checkbox.checked && r.scannable));
+  const launch = button('btn primary', submit, '确认开始分析');
+  function describe() {
+    const items = chosenTraces(),
+      n = count('wait', items);
+    checkbox.disabled = !canDiscover(items);
+    if (checkbox.disabled) checkbox.checked = false;
+    launch.disabled = !targets().some((r) => r.code !== 'pass');
+    summary.textContent =
+      (n ? '将调用 ' + engine() + ' 归因 ' + n + ' 条待分析记录。' : '所选范围没有待分析记录，可单独探索错误模式。') +
+      '将消耗工作台上 ' + engine() + ' 的订阅额度。';
+    discoverText.textContent = '探索错误模式并扫描 ' + items.filter((r) => r.scannable).length + ' 条 Trace';
+    hint.textContent =
+      '探索会额外调用 ' + engine() + '。选取成功和失败样本较充足的一份作业探索一轮，再将检测器应用到其他作业。';
+  }
+  checkbox.onchange = describe;
+  async function submit() {
+    launch.disabled = true;
+    const jobs = {};
+    for (const r of targets()) (jobs[r.job] ??= []).push(r.trial);
+    try {
+      board.refresh = await api('/api/fa/start', {
+        suite: board.suite,
+        model: board.model,
+        profiles: profileIds(),
+        jobs,
+        discover: checkbox.checked,
+        harness,
+      });
+      modal.close();
+      render();
+      monitor();
+    } catch (e) {
+      error.textContent = e.message;
+      launch.disabled = false;
+    }
+  }
+  const agentChoices = agents.map((_, a) => {
+    const input = h('input', '');
+    input.type = 'checkbox';
+    input.checked = chosen.has(a);
+    input.onchange = () => {
+      if (input.checked) chosen.add(a);
+      else chosen.delete(a);
+      describe();
+    };
+    const waiting = count('wait', traces.filter((r) => r.a === a));
+    return h('label', 'discover', input, names[a], h('em', '', '待分析 ' + waiting));
+  });
+  describe();
   popup(
     '开始分析',
     div(
       'pad stack',
       h('h3', '', board.suite + ' · ' + board.model),
+      div('note', '题目范围：' + scopeText() + ' · ' + gradedTasks().length + ' 题'),
+      div('stack', small('分析哪些 Agent 的 Trace'), agentChoices),
       h(
         'label',
         'stack',
@@ -887,12 +1101,7 @@ function start() {
       ),
       div('note', summary),
       h('p', 'muted', '通过、明确环境故障、待复核及已有归因不重复调用模型归因。'),
-      h(
-        'label',
-        'discover',
-        checkbox,
-        '探索错误模式并扫描 ' + board.trials.filter((r) => r.scannable).length + ' 条 Trace',
-      ),
+      h('label', 'discover', checkbox, discoverText),
       hint,
       error,
       div(
@@ -908,16 +1117,16 @@ function header() {
   const logo = link('/', h('span', 'symbol'), 'AutoFA', h('span', '', 'Bench'));
   logo.className = 'brand';
   logo.title = '返回 Bench';
-  const tabs = ['全局矩阵', '差异分析', '步骤对照'].map((t, i) =>
+  const tabs = ['题目分级', '全局矩阵', '差异分析', '步骤对照'].map((t, i) =>
     button(
-      view === i + 1 ? 'active' : '',
+      view === i ? 'active' : '',
       () => {
-        view = i + 1;
+        view = i;
         criteria = {};
         axis = 'tasks';
         render();
       },
-      icon(['scope', 'duel', 'steps'][i]),
+      icon(['grade', 'scope', 'duel', 'steps'][i]),
       t,
     ),
   );
@@ -950,33 +1159,39 @@ function header() {
 }
 function heading() {
   const ready = board.sources.filter((x) => x.complete).length;
-  const choices = board.options.map((s, i) => [i, s.label + ' · ' + s.model]);
-  const index = board.options.findIndex((s) => s.suite === board.suite && s.model === board.model);
-  const select = menu('评测集和模型', choices, index, (i) => {
-    const { suite, model } = board.options[i];
-    history.replaceState(null, '', '/autofa?' + new URLSearchParams({ suite, model }));
+  const suites = [...new Map(board.options.map((o) => [o.suite, o.label]))];
+  const models = board.options.filter((o) => o.suite === board.suite).map((o) => [o.model, o.model]);
+  function open(suite, model) {
+    const available = board.options.filter((o) => o.suite === suite);
+    const target = available.find((o) => o.model === model) || available[0];
+    history.replaceState(null, '', '/autofa?' + new URLSearchParams({ suite, model: target.model }));
     criteria = {};
     selected = other = null;
     load();
-  });
+  }
+  const total = Object.keys(board.grades).length;
+  const missing = Object.keys(board.incomplete).length;
   const sources = div(
     'context',
-    select,
-    h('span', '', new Set(rows.map((r) => r.task)).size + ' 题 · ' + board.trials.length + ' 条 Trace'),
+    menu('评测集', suites, board.suite, (suite) => open(suite, board.model)),
+    menu('模型', models, board.model, (model) => open(board.suite, model)),
+    h('span', '', (scoped() ? gradedTasks().length + ' / ' : '') + total + ' 道共同题目 · ' + traces.length + ' 条 Trace'),
+    missing > 0 && button('link', showIncomplete, '另有 ' + missing + ' 题未跑齐'),
   );
   const busy = board.refresh.running;
   const go = button('btn primary', start, icon('play'), busy ? '分析中…' : '开始分析');
-  go.disabled = busy || Boolean(board.blocked) || (!count('wait') && !canDiscover());
-  go.title = board.blocked || (!count('wait') && !canDiscover() ? '没有待分析记录' : '处理整个评测组');
-  const rules = board.trials.filter((r) => r.source === 'rule').length;
+  const idle = !count('wait') && !canDiscover(traces);
+  go.disabled = busy || Boolean(board.blocked) || idle;
+  go.title = board.blocked || (idle ? '当前范围没有待分析记录' : '分析当前范围：' + scopeText());
+  const rules = traces.filter((r) => r.source === 'rule').length;
   return div(
     'heading between',
     div(
       '',
       div(
         'flex wrap',
-        h('h1', '', ['', '评测总览', '同题差异', 'Trace 对照'][view]),
-        h('span', 'live', ready + ' / 4 已完成'),
+        h('h1', '', ['题目分级', '评测总览', '同题差异', 'Trace 对照'][view]),
+        h('span', 'live', ready + ' / 4 个 Agent 已跑完'),
       ),
       sources,
     ),
@@ -984,7 +1199,7 @@ function heading() {
   );
 }
 function render() {
-  document.body.classList.remove('m1', 'm2', 'm3');
+  document.body.classList.remove('m0', 'm1', 'm2', 'm3');
   document.body.classList.add('m' + view);
   if (!board?.options?.length) {
     app.replaceChildren(
@@ -1032,7 +1247,10 @@ function render() {
       heading(),
       banner && div('pending', banner),
       profiles,
-      rows.length ? [null, overview, contrast, inspector][view]() : div('empty', '当前组暂无可用 Trace'),
+      view > 0 && scopeStrip(),
+      board.trials.length
+        ? [grading, overview, contrast, inspector][view]()
+        : div('empty', '还没有四个 Agent 都跑出有效结果的题目'),
     ),
   );
 }

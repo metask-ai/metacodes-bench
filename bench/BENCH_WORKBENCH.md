@@ -1887,18 +1887,40 @@ Open 监控 in the rail to inspect an execution machine's load, network, mirrors
 Open **AutoFA** in the rail (`/autofa`). **分析记录** lists previous analyses,
 including jobs outside Profiles. Pick a suite and model and expand **选择 Profile**
 to choose the Claude Code, Codex, Pi and MetaCodes runs. The default for each
-agent is the profile covering the most tasks, newest on ties. The matrix uses
-the same per-task authoritative or latest results as Profiles. Differences pair
-attempts by task and attempt number. Missing, invalid and running attempts
-and environment failures do not count as wins or losses.
+agent is the profile covering the most tasks, newest on ties. The page uses
+the same per-task authoritative or latest results as Profiles and shows only
+tasks for which all four agents have at least one valid attempt (pass, partial,
+fail or timeout). **另有 N 题未跑齐** lists the other tasks and the agents they
+wait for.
+
+**题目分级** grades those tasks per agent: 稳定通过 when every valid attempt
+passed, 部分通过 when some did, 全部未通过 when none did. Grades use Bench
+results only, so a diagnosis never moves a task. MetaCodes is the baseline of
+the priority, which every trace of the task shares:
+
+| Priority | MetaCodes | Other agents that pass stably |
+|---|---|---|
+| P0 | not stable | two or three |
+| P1 | not stable | one |
+| P2 | not stable | none |
+| P3 | stable | any |
+
+Priorities and the levels of each agent filter independently: choices within a
+row are alternatives, rows combine. The selection also scopes the other three
+views.
+
+Differences pair attempts by task and attempt number. Missing, invalid and
+running attempts and environment failures do not count as wins or losses.
 
 The workbench checks explicit environment and provider outage causes locally.
 Select a trace to inspect evidence or adjust one of the 53 AutoFA codes.
 Manual decisions in `bench/fa/reviews.json` take precedence and can be undone.
 A missing diagnosis or invalid trace without agent activity may need review.
 
-Once all four profiles finish and the same task set is in the evaluation
-database, **开始分析** confirms the entire group regardless of display filters.
+**开始分析** covers the selected tasks and the agents ticked in the
+confirmation, MetaCodes by default. It does not wait for the profiles to
+finish; running attempts are left out. The launch is refused if a confirmed
+trace has changed since the page was loaded.
 Use a standard Linux or macOS workbench with `uv sync` and the analysis
 engine (分析引擎) chosen in the confirmation signed in on it: Claude Code
 (`claude auth login`) or Codex (`codex login` with a ChatGPT account). Either
