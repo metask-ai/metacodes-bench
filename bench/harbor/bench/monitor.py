@@ -255,6 +255,26 @@ def rate(hits, requests):
     return hits / requests if requests else None
 
 
+QUOTA_TIMEZONE = dt.timezone(dt.timedelta(hours=8))
+BYTES_PER_GB = 10 ** 9
+WARN_SHARE = 0.8
+
+
+def overseas_usage(executor: Executor, gateway: Dict, now: Optional[dt.datetime] = None) -> Optional[Dict]:
+    """Overseas bytes the gateway fetched today and this month (UTC+8),
+    against the executor's daily limit; None when the gateway reports none."""
+    days = gateway.get("overseas_days")
+    if days is None:
+        return None
+    today = (now or dt.datetime.now(dt.timezone.utc)).astimezone(QUOTA_TIMEZONE).date().isoformat()
+    limit_gb = executor.gateway_overseas_daily_gb if isinstance(executor, SshExecutor) else None
+    limit = limit_gb * BYTES_PER_GB if limit_gb else None
+    used = days.get(today, 0)
+    state = "ok" if limit is None or used < WARN_SHARE * limit else "warning" if used < limit else "exceeded"
+    return {"date": today, "today_bytes": used, "daily_limit_bytes": limit, "state": state,
+            "month_bytes": sum(size for day, size in days.items() if day[:7] == today[:7])}
+
+
 def cache_views(executor: Executor, caches: Dict) -> Dict:
     container = dict(executor.container_mirrors) if isinstance(executor, SshExecutor) else {}
     apt = dict(caches.get("apt") or {})
@@ -273,6 +293,7 @@ def cache_views(executor: Executor, caches: Dict) -> Dict:
     for row in list((gateway.get("domains") or {}).values()) + ([gateway["totals"]] if gateway.get("totals") else []):
         row["cacheable"] = row.get("hits", 0) + row.get("misses", 0)
         row["hit_rate"] = rate(row.get("hits"), row["cacheable"])
+    gateway["overseas"] = overseas_usage(executor, gateway)
     images = dict(caches.get("images") or {})
     if "error" not in images:
         images["hit_rate"] = rate(images.get("hits"), (images.get("hits") or 0) + (images.get("misses") or 0))
@@ -364,6 +385,14 @@ def snapshot(cfg: Dict, executor_name: Optional[str], jobs_dir: Path, runner=sub
     return Monitor(runner).snapshot(cfg, executor_name, Path(state_root or Path(jobs_dir).parent), Path(jobs_dir))
 
 
+def overseas_text(overseas: Dict) -> str:
+    limit = overseas["daily_limit_bytes"]
+    note = {"warning": "，接近上限", "exceeded": "，已到上限"}.get(overseas["state"], "")
+    return (f"今天 {overseas['today_bytes'] / BYTES_PER_GB:.1f} GB"
+            + (f" / 每日上限 {limit / BYTES_PER_GB:.0f} GB{note}" if limit else "")
+            + f" · 本月 {overseas['month_bytes'] / BYTES_PER_GB:.1f} GB")
+
+
 def render(value: Dict) -> str:
     executor = value.get("executor") or {}
     lines = ["执行机器：" + str(executor.get("label") or executor.get("name"))]
@@ -400,6 +429,9 @@ def render(value: Dict) -> str:
                          + (f"（{hit_rate * 100:.0f}%）" if hit_rate is not None else ""))
         else:
             lines.append(f"{label}：" + ("已配置，但没有响应" if cache.get("configured") else "未启用"))
+    overseas = (caches.get("gateway") or {}).get("overseas")
+    if overseas:
+        lines.append("境外流量：" + overseas_text(overseas))
     for step in (value.get("mirrors") or {}).get("pending") or []:
         lines.append(f"需要重新配置：{step['title']}（{step['reason']}）")
     images = caches.get("images") or {}

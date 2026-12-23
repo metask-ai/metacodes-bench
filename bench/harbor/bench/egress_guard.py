@@ -1,4 +1,5 @@
-"""Pause the profile queue when an execution machine with active runs loses the internet."""
+"""Pause the profile queue when an execution machine with active runs loses the internet
+or reaches its daily overseas traffic limit."""
 
 from __future__ import annotations
 
@@ -15,14 +16,20 @@ TARGETS = {"source." + key: url for key, _, url in monitor.SOURCES}
 LABELS = "、".join(label for _, label, _ in monitor.SOURCES)
 
 
-def reachable(executor: SshExecutor, manager, runner=subprocess.run) -> Optional[bool]:
+def probe(executor: SshExecutor, manager, runner=subprocess.run) -> Optional[Dict]:
     options = monitor.probe_options(executor, manager.config_path.parent, manager.jobs_dir, TARGETS,
                                     docker_usage=False)
     probed, _ = monitor.run_probe(executor, options, runner)
-    if probed is None:
-        return None
+    return probed
+
+
+def reachable(probed: Dict) -> bool:
     found = probed.get("targets") or {}
     return any((found.get(key) or {}).get("ok") for key in TARGETS)
+
+
+def overseas(executor: SshExecutor, probed: Dict) -> Optional[Dict]:
+    return monitor.overseas_usage(executor, (probed.get("caches") or {}).get("gateway") or {})
 
 
 class EgressGuard:
@@ -31,6 +38,7 @@ class EgressGuard:
         self.pause = pause
         self.runner = runner
         self.failures: Dict[str, int] = {}
+        self.limited_on: Dict[str, str] = {}
 
     def check(self) -> Optional[str]:
         configured, default = executors.configured(settings(self.manager.config_path))
@@ -39,9 +47,16 @@ class EgressGuard:
             if executor.name not in busy or not isinstance(executor, SshExecutor):
                 self.failures.pop(executor.name, None)
                 continue
-            found = reachable(executor, self.manager, self.runner)
-            if found is None:
+            probed = probe(executor, self.manager, self.runner)
+            if probed is None:
                 continue
+            usage = overseas(executor, probed)
+            if usage and usage["state"] == "exceeded" and self.limited_on.get(executor.name) != usage["date"]:
+                self.limited_on[executor.name] = usage["date"]
+                reason = f"执行机器 {executor.name} 的境外流量到了每日上限（{monitor.overseas_text(usage)}）"
+                self.pause(reason)
+                return reason
+            found = reachable(probed)
             self.failures[executor.name] = 0 if found else self.failures.get(executor.name, 0) + 1
             if self.failures[executor.name] >= FAILED_CHECKS:
                 self.failures.clear()

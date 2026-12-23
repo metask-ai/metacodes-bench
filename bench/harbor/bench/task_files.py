@@ -7,12 +7,17 @@ from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
 
+MAIN_SERVICE = "main"
+SHARED_NETWORK = "service:"
+
+
 @dataclass
 class Service:
     name: str
     image: Optional[str]
     build: bool
-    networked: bool = False
+    network_mode: Optional[str] = None
+    networks: bool = False
 
 
 @dataclass
@@ -23,8 +28,18 @@ class TaskReferences:
     network_restricted: bool = False
 
     @property
-    def own_networking(self) -> bool:
-        return self.network_restricted or any(service.networked for service in self.services)
+    def gateway_service(self) -> Optional[str]:
+        """The service whose network a gateway can join on behalf of `main`,
+        or None when the task's own networking leaves no such service."""
+        modes = {service.name: service.network_mode for service in self.services if service.network_mode}
+        if self.network_restricted or any(service.networks for service in self.services) or \
+                not all(mode.startswith(SHARED_NETWORK) for mode in modes.values()):
+            return None
+        name, visited = MAIN_SERVICE, set()
+        while name in modes and name not in visited:
+            visited.add(name)
+            name = modes[name][len(SHARED_NETWORK):]
+        return None if name in visited else name
 
     def images(self, *, include_builds: bool) -> Iterator[str]:
         if self.environment_image:
@@ -204,9 +219,9 @@ def compose_services(text: str) -> Iterator[Service]:
     if isinstance(services, dict):
         for name, config in services.items():
             config = config if isinstance(config, dict) else {}
-            image = config.get("image")
+            image, mode = config.get("image"), config.get("network_mode")
             yield Service(name, image if isinstance(image, str) else None, "build" in config,
-                          "network_mode" in config or "networks" in config)
+                          str(mode or "") if "network_mode" in config else None, "networks" in config)
 
 
 SECTION = re.compile(r"^\s*\[+\s*([^\]]+?)\s*\]+\s*(?:#.*)?$")

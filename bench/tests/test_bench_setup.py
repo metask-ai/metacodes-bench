@@ -953,7 +953,7 @@ class ExecutorConfigTest(unittest.TestCase):
                 probes.append(argv)
                 return subprocess.CompletedProcess(argv, code, "", "")
             run = executors.RemoteRun({"name": "r", "executor": relay.spec()}, runner=runner, log=logged.append)
-            overlay = run.mirror_overlay(None)
+            overlay = run.mirror_overlays(None)[0]
             with self.subTest(code=code):
                 self.assertEqual(len(probes), 1)
                 self.assertIn("http://172.17.0.1:3142/acng-report.html", probes[0][-1])
@@ -3628,13 +3628,13 @@ class NetworkSetupTest(SetupFixture):
         logged = []
         run = executors.RemoteRun({"name": "r", "executor": relay.spec()}, log=logged.append)
         base = f"http://127.0.0.1:{cache.port}"
-        self.assertEqual(run.mirror_overlay(None), {"services": {"main": {"environment": {
+        self.assertEqual(run.mirror_overlays(None)[0], {"services": {"main": {"environment": {
             "PIP_TRUSTED_HOST": "127.0.0.1", "PIP_INDEX_URL": base + "/pypi/simple/",
             "UV_DEFAULT_INDEX": base + "/pypi/simple/", "GOPROXY": base + "/go,direct"}}}})
         self.assertTrue(any("先走缓存" in line for line in logged), logged)
         cache.close()
         del logged[:]
-        self.assertEqual(run.mirror_overlay(None), {"services": {"main": {"environment": {
+        self.assertEqual(run.mirror_overlays(None)[0], {"services": {"main": {"environment": {
             "PIP_INDEX_URL": "https://pypi.example/simple/", "UV_DEFAULT_INDEX": "https://pypi.example/simple/",
             "GOPROXY": "https://goproxy.example,direct"}}}})
         self.assertTrue(any("没有响应" in line and "bench setup --executor relay-4090" in line for line in logged), logged)
@@ -3648,7 +3648,7 @@ class NetworkSetupTest(SetupFixture):
         logged = []
         run = executors.RemoteRun({"name": "r", "executor": relay.spec()}, log=logged.append)
         base = f"http://127.0.0.1:{cache.port}"
-        self.assertEqual(run.mirror_overlay(None), {"services": {"main": {"environment": {
+        self.assertEqual(run.mirror_overlays(None)[0], {"services": {"main": {"environment": {
             "PIP_TRUSTED_HOST": "127.0.0.1", "PIP_INDEX_URL": base + "/pypi/simple/",
             "UV_DEFAULT_INDEX": base + "/pypi/simple/", "GOPROXY": "https://goproxy.example,direct",
             "UV_INSTALLER_GITHUB_BASE_URL": "https://gh-proxy.example/https://github.com",

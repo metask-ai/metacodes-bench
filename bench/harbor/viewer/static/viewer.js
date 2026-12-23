@@ -7746,6 +7746,12 @@ function dockerPanel(m) {
       DOCKER_USAGE.filter(([k]) => usage[k]).map(([k, label]) => h('tr', {}, h('td', { text: label }), h('td', { class: 'num', text: int(usage[k].count) }), h('td', { class: 'num', text: int(usage[k].active) }),
         h('td', { class: 'num', text: bytes(usage[k].bytes) }), h('td', { class: 'num', text: bytes(usage[k].reclaimable_bytes) }))), '没有读到占用统计')));
 }
+function overseasText(o) {
+  const gb = (n) => `${(n / 1e9).toFixed(1)} GB`;
+  const limit = o.daily_limit_bytes ? ` / 每日上限 ${gb(o.daily_limit_bytes)}` : '';
+  const note = { warning: '，接近上限', exceeded: '，已到上限' }[o.state] || '';
+  return `今天 ${gb(o.today_bytes)}${limit}${note} · 本月 ${gb(o.month_bytes)}`;
+}
 function cachesPanel(m) {
   const { apt = {}, download = {}, gateway = {}, images = {} } = m.caches || {};
   const setup = `运行 metacodes-bench setup --executor ${m.executor.name}`;
@@ -7768,6 +7774,7 @@ function cachesPanel(m) {
   const gatewayBody = gateway.answering ? h('div', {}, h('dl', { class: 'kv' },
     h('dt', { text: '命中率' }), h('dd', { text: hitText(gatewayTotals.hit_rate, gatewayTotals.hits, gatewayTotals.cacheable) + ' · 只算解密缓存的域名' }),
     h('dt', { text: '流量' }), h('dd', { text: `缓存提供 ${bytes(gatewayTotals.bytes_cached)} · 回源下载 ${bytes(gatewayTotals.bytes_fetched)} · 透传 ${int(gatewayTotals.tunnels)} 个连接` }),
+    gateway.overseas ? h('dt', { text: '境外流量' }) : null, gateway.overseas ? h('dd', { class: gateway.overseas.state === 'ok' ? '' : 'flag', text: overseasText(gateway.overseas) }) : null,
     h('dt', { text: '解密缓存' }), h('dd', { class: 'mono', text: (gateway.cached_domains || []).join(' ') || '—' }),
     h('dt', { text: '上下级' }), h('dd', { text: peerText(gateway.peers || {}, gatewayTotals) }),
     gateway.started_at ? h('dt', { text: '启动于' }) : null, gateway.started_at ? h('dd', { text: when(gateway.started_at) }) : null),

@@ -1164,7 +1164,7 @@ proposes these when its network probe finds those hosts slow or blocked:
 | `ghcr_mirror` | Before each run, ghcr.io images the selected tasks name (`FROM` lines of their Dockerfiles, `image:` of their compose files, `docker_image` in `task.toml`) that are missing locally are pulled as `<mirror>/<path>` and tagged back to their `ghcr.io/` name; other registries are left alone. A failed pull is logged and Harbor pulls from ghcr.io itself |
 | `container_mirrors` | Package mirrors and the apt cache for the runs' task containers (see [below](#package-mirrors-and-the-apt-cache-in-task-containers)) |
 | `download_cache` | `true` puts a cache on the executor in front of those mirrors: a download goes to the cache first and to the mirror only when the cache does not have it (see [The download cache](#the-download-cache)). Only with `egress` = `direct` |
-| `gateway` | `true` puts every run's task containers on an internal Docker network whose only way out is the executor's cache gateway: every download is answered from its cache when it can be and fetched once otherwise (see [The cache gateway](#the-cache-gateway)). Takes the place of `download_cache` and the apt cache for the runs that use it. Only with `egress` = `direct`. An object instead of `true` (`serve_port`, `parent`, `siblings`) also connects the gateway to the gateways of other executors (see [Gateways on several machines](#gateways-on-several-machines)); `docker: true` sends the Docker daemon's image pulls through it too (see [Image pulls through the gateway](#image-pulls-through-the-gateway)) and `cache_gb` sets its cache size |
+| `gateway` | `true` puts every run's task containers on an internal Docker network whose only way out is the executor's cache gateway: every download is answered from its cache when it can be and fetched once otherwise (see [The cache gateway](#the-cache-gateway)). Takes the place of `download_cache` and the apt cache for the runs that use it. Only with `egress` = `direct`. An object instead of `true` (`serve_port`, `parent`, `siblings`) also connects the gateway to the gateways of other executors (see [Gateways on several machines](#gateways-on-several-machines)); `docker: true` sends the Docker daemon's image pulls through it too (see [Image pulls through the gateway](#image-pulls-through-the-gateway)) `cache_gb` sets its cache size and `overseas_daily_gb` limits the overseas traffic of a day (see [Overseas traffic](#overseas-traffic)) |
 
 `"egress": "workbench"` builds this path for each run, and only for it:
 
@@ -1462,7 +1462,8 @@ task container (main) --HTTP(S)_PROXY--> metacodes-gateway:3128 (squid)
   sources) is cached as it passes.
 - **What stays.** Package files (`.whl`, `.tar.gz`, `.tgz`, `.deb`,
   `.conda`, `.crate`, `.zip`, …), Go module versions, apt `by-hash`
-  files and the files of a numbered Claude Code release
+  files, GitHub source archives named by a full commit
+  (`codeload.github.com/<owner>/<repo>/zip/<sha>`) and the files of a numbered Claude Code release
   (`downloads.claude.ai/claude-code-releases/<x.y.z>/…`, not `latest`) are
   kept for good whatever their headers say; apt index files are
   revalidated each time; everything else follows its HTTP caching headers.
@@ -1537,14 +1538,22 @@ task container (main) --HTTP(S)_PROXY--> metacodes-gateway:3128 (squid)
   gateway's `/_stats` and `/bundle.pem` and the network's host address over
   SSH. The run keeps the old path (download cache, apt cache, direct
   egress) and the run log says why when the gateway does not answer, when
-  the dataset is not on the workbench machine, or when a task the run
-  selects (its `task_filters`, or the registry download's filters, matched
-  on the task's directory name) sets its own networking (`network_mode` other than `public` or
-  `allow_internet = false` anywhere in `task.toml`, or `network_mode` /
-  `networks` on a compose service): Harbor enforces those with its own
-  egress sidecar, which a gateway network on `main` would bypass. Settings
-  under `[verifier.environment]` do not count: they belong to the separate
-  verifier container, which Harbor starts without the run's compose overlay.
+  the dataset is not on the workbench machine, or when no selected task can
+  use it.
+- **Tasks with their own networking** are decided one by one; the other
+  tasks of the run stay on the gateway. When a task's compose file gives
+  `main` the network of a sidecar (`network_mode: "service:api"`), the
+  gateway network is attached to that sidecar, which `main` shares. A task
+  that restricts its network (`network_mode` other than `public` or
+  `allow_internet = false` in `task.toml`) or uses other compose networking
+  (`networks`, `network_mode: host`) keeps the old path: Harbor enforces a
+  restriction with its own egress sidecar, which a gateway network would
+  bypass. Settings under `[verifier.environment]` do not count: they belong
+  to the separate verifier container, which Harbor starts without the run's
+  compose overlay. A task whose overlay differs from the run's
+  `mirrors.compose.json` gets `task-overlays/<task>.json` beside it, which
+  `bench/harbor/task_overlays.py` picks when Harbor creates the task's
+  environment.
 - **Image builds** are not affected: `docker build` uses the executor's own
   network, as before.
 
@@ -1611,6 +1620,23 @@ of it, by any image or (with peers) any machine, is a cache hit:
   passes no daemon proxy to them, and the build containers would not trust
   the gateway CA.
 - `gateway.cache_gb` sets the gateway's cache size (default 100 GB).
+
+#### Overseas traffic
+
+`overseas_days` in the gateway's `/_stats` holds the bytes fetched from
+overseas per day (UTC+8, the last 62 days): misses and passed-through
+connections to a host outside `DOMESTIC_SUFFIXES` in `gateway.py`, plus what
+the git mirror itself downloads from GitHub. Answers of the executor's own
+caches, siblings and the parent do not count. A host the list does not know
+counts as overseas. Not included: containers that bypass the gateway, the
+executor's own programs, and what the download cache fetches from an
+overseas mirror.
+
+监控 shows today's and this month's bytes. With
+`"gateway": {"overseas_daily_gb": 10}` it also flags 80% of the limit, and
+while runs are active on the machine the workbench pauses the queue once the
+day's bytes reach the limit. 一键继续 resumes it; the same day does not pause
+it again unless the workbench restarts.
 - The 监控 page shows the daemon's proxy in the Docker block and marks
   「Docker 拉镜像经缓存网关」 as needing setup while `docker info` reports another
   HTTPS proxy.

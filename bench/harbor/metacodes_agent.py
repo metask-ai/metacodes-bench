@@ -51,10 +51,11 @@ from harbor.models.trajectories import (
     ToolCall,
     Trajectory,
 )
+from harbor.environments.docker.docker import DockerEnvironment
 from harbor.trial.queue import TrialQueue
 
 from bench.harbor import command as cmd
-from bench.harbor import live_concurrency
+from bench.harbor import live_concurrency, task_overlays
 from bench.harbor.profiling import GATEWAY_CA, TRUST_BUNDLE, routed_config
 
 # Set instead of `--ak bundle=...` when every trial of a job uses one bundle.
@@ -62,6 +63,7 @@ BUNDLE_ENV = "METACODES_HARBOR_BUNDLE"
 EXECUTABLE_ENV = cmd.EXECUTABLE_ENV
 
 live_concurrency.install(TrialQueue)
+task_overlays.install(DockerEnvironment)
 
 
 class TeamworkNotEngaged(RuntimeError):

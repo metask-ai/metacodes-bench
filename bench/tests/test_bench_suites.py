@@ -678,6 +678,7 @@ def stubbed_harbor():
     """Load metacodes_agent.py against minimal Harbor doubles."""
     names = ("harbor", "harbor.agents", "harbor.agents.capabilities", "harbor.agents.installed",
              "harbor.agents.installed.base", "harbor.environments", "harbor.environments.base",
+             "harbor.environments.docker", "harbor.environments.docker.docker",
              "harbor.models", "harbor.models.agent", "harbor.models.agent.context", "harbor.models.trajectories",
              "harbor.trial", "harbor.trial.queue")
     modules = {name: types.ModuleType(name) for name in names}
@@ -697,6 +698,8 @@ def stubbed_harbor():
     modules["harbor.environments.base"].BaseEnvironment = object
     modules["harbor.models.agent.context"].AgentContext = object
     modules["harbor.trial.queue"].TrialQueue = type("TrialQueue", (), {})
+    modules["harbor.environments.docker.docker"].DockerEnvironment = type(
+        "DockerEnvironment", (), {"_normalize_extra_docker_compose_paths": staticmethod(list)})
     for name in ("Agent", "FinalMetrics", "Observation", "ObservationResult", "Step", "ToolCall", "Trajectory"):
         setattr(modules["harbor.models.trajectories"], name, type(name, (), {}))
     with patch.dict(sys.modules, modules):

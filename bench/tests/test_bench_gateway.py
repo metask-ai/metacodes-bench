@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from bench.harbor import command, gateway
+from bench.harbor import command, gateway, task_overlays
 from bench.harbor.bench import executors, monitor, monitor_probe, setup, task_files
 from bench.harbor.bench.executors import SshExecutor
 from bench.harbor.profiling import GATEWAY_CA, TRUST_BUNDLE
@@ -104,6 +104,41 @@ class GatewayScriptTest(unittest.TestCase):
             row = stats.snapshot()["domains"]["pypi.org"]
         self.assertEqual({k: row[k] for k in ("hits", "misses", "from_siblings", "from_parent", "for_peers")},
                          {"hits": 2, "misses": 4, "from_siblings": 1, "from_parent": 2, "for_peers": 2})
+
+    def test_overseas_bytes_are_counted_per_beijing_day_without_local_domestic_or_peer_answers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stats = gateway.Stats(Path(tmp) / gateway.STATS_FILE, local_hosts=["127.0.0.1"])
+            before_midnight, after_midnight = 1798041599, 1798041600
+            for line in (f"{before_midnight} GET codeload.github.com TCP_MISS/200 200 100 HIER_DIRECT 3128 20.1.1.1",
+                         f"{after_midnight} CONNECT example.com TCP_TUNNEL/200 200 40 HIER_DIRECT 3128 93.1.1.1",
+                         f"{after_midnight} POST github.com TCP_MISS/200 200 900 FIRSTUP_PARENT 3128 127.0.0.1",
+                         f"{after_midnight} GET pypi.org TCP_MISS/200 200 900 SIBLING_HIT 3128 192.168.1.12",
+                         f"{after_midnight} GET pypi.org TCP_HIT/200 200 900 HIER_NONE 3128 -",
+                         f"{after_midnight} GET goproxy.cn TCP_MISS/200 200 900 HIER_DIRECT 3128 223.1.1.1",
+                         f"{after_midnight} GET 10.231.0.3 TCP_MISS/200 200 900 HIER_DIRECT 3128 10.231.0.3"):
+                stats.record(line)
+            stats.fetched("github.com", 7, after_midnight)
+            stats.save()
+            again = gateway.Stats(Path(tmp) / gateway.STATS_FILE).snapshot()
+        self.assertEqual(again["overseas_days"], {"2026-12-23": 100, "2026-12-24": 47})
+        github = again["domains"]["github.com"]
+        self.assertEqual((github["bytes_cached"], github["bytes_fetched"]), (900, 7))
+
+    def test_archives_pinned_to_a_commit_are_kept_and_branch_archives_are_not(self):
+        conf = gateway.squid_conf(Path("/s"), Path("/c"), 1024, 3128, 3130)
+        rules = [line.split() for line in conf.splitlines() if line.startswith("refresh_pattern")]
+
+        def minutes(url):
+            for _, *rule in rules:
+                flags = re.I if rule[0] == "-i" else 0
+                pattern, kept = rule[1:3] if flags else rule[:2]
+                if re.search(pattern, url, flags):
+                    return int(kept)
+        base = "https://codeload.github.com/openai/plugins/"
+        commit = "31d70cc1dabdeb08f4e12e9b2209de4d262e7f96"
+        self.assertEqual({minutes(base + kind + "/" + commit) for kind in ("legacy.zip", "zip", "tar.gz", "legacy.tar.gz")},
+                         {129600})
+        self.assertEqual({minutes(base + tail) for tail in ("tar.gz/refs/heads/main", "legacy.zip/main")}, {0})
 
     def test_only_immutable_mirror_files_are_routed_to_the_download_cache(self):
         served = {"routes": {"pypi": {"upstream": "https://pypi.tuna.tsinghua.edu.cn", "immutable": "^packages/"},
@@ -392,17 +427,21 @@ class GitMirrorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.origin(root)
-            mirrors = gateway.GitMirrors(root / "mirrors", origin=(root / "origin").as_uri())
+            fetched = []
+            mirrors = gateway.GitMirrors(root / "mirrors", origin=(root / "origin").as_uri(), fetched=fetched.append)
             self.assertFalse(mirrors.ready("owner/results", refresh=True))
             for _ in range(500):
                 if mirrors.ready("owner/results", refresh=False):
                     break
                 threading.Event().wait(0.01)
+            self.assertEqual(len(fetched), 1)
+            self.assertGreater(fetched.pop(), 0)
             (root / "origin").rename(root / "origin-gone")
             base = self.serve(mirrors)
             for name, options in (("full", []), ("blobless", ["--filter=blob:none"]), ("shallow", ["--depth", "1"])):
                 git("clone", "-q", *options, f"{base}/Owner/results.git", str(root / name))
                 self.assertEqual((root / name / "results.json").read_text(), '{"score": 1}\n', name)
+            self.assertEqual(fetched, [])
             self.assertEqual(git("config", "--get-all", "remote.origin.fetch", cwd=mirrors.path("owner/results")).split(),
                              ["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"])
 
@@ -820,17 +859,26 @@ class TaskNetworkingTest(unittest.TestCase):
         files = [("toml", toml)] + ([("compose", compose)] if compose is not None else [])
         return task_files.references(files)
 
-    def test_tasks_that_choose_their_own_network_are_recognised(self):
-        self.assertFalse(self.references('[environment]\nnetwork_mode = "public"\n').own_networking)
-        self.assertTrue(self.references('[verifier]\nnetwork_mode = "no-network"\n').own_networking)
-        self.assertFalse(self.references('[verifier.environment]\nnetwork_mode = "no-network"\n').own_networking)
-        self.assertFalse(self.references("[verifier.environment]\nallow_internet = false\n").own_networking)
-        self.assertFalse(self.references("[steps.verifier.environment]\nallow_internet = false\n").own_networking)
-        self.assertTrue(self.references("[environment]\nallow_internet = false\n").own_networking)
-        self.assertFalse(self.references("[environment]\nallow_internet = true\n").own_networking)
-        self.assertTrue(self.references(compose="services:\n  main:\n    network_mode: host\n").own_networking)
-        self.assertTrue(self.references(compose="services:\n  db:\n    networks: [a]\n").own_networking)
-        self.assertFalse(self.references(compose="services:\n  db:\n    image: postgres\n").own_networking)
+    def test_the_gateway_joins_the_service_that_owns_mains_network_unless_the_task_restricts_it(self):
+        shared = ("services:\n  main:\n    network_mode: \"service:web\"\n  web:\n    network_mode: service:api\n"
+                  "  api:\n    image: x\n")
+        for joined, toml, compose in (
+                ("main", '[environment]\nnetwork_mode = "public"\n', None),
+                (None, '[verifier]\nnetwork_mode = "no-network"\n', None),
+                ("main", '[verifier.environment]\nnetwork_mode = "no-network"\n', None),
+                ("main", "[verifier.environment]\nallow_internet = false\n", None),
+                ("main", "[steps.verifier.environment]\nallow_internet = false\n", None),
+                (None, "[environment]\nallow_internet = false\n", None),
+                (None, "[environment]\nallow_internet = false\n", shared),
+                ("main", "[environment]\nallow_internet = true\n", None),
+                ("api", "", shared),
+                ("main", "", "services:\n  db:\n    network_mode: service:main\n"),
+                ("main", "", "services:\n  db:\n    image: postgres\n"),
+                (None, "", "services:\n  main:\n    network_mode: host\n"),
+                (None, "", "services:\n  main:\n    network_mode: service:main\n"),
+                (None, "", "services:\n  db:\n    networks: [a]\n")):
+            with self.subTest(toml=toml, compose=compose):
+                self.assertEqual(self.references(toml, compose).gateway_service, joined)
 
 
 class GatewayOverlayTest(unittest.TestCase):
@@ -1026,27 +1074,72 @@ class GatewayRunTest(unittest.TestCase):
         self.assertEqual(run.remote_spec(upstream="https://gw.example")["relay"]["bind"], "10.231.0.1")
         self.assertTrue(any("只能经 metacodes-gateway:3128 出网" in line for line in logged), logged)
 
+    def test_one_task_with_its_own_network_does_not_take_the_others_off_the_gateway(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.task(root, "web-1")
+            self.task(root, "web-shared", compose="services:\n  main:\n    network_mode: service:api\n  api:\n    image: x\n")
+            self.task(root, "web-closed", toml="[environment]\nallow_internet = false\n")
+            run, _, logged = self.stage(root, json.dumps(ROUTE), task_filters=["web-*"])
+        self.assertEqual(run.overlay["services"]["main"]["networks"], ["default", executors.GATEWAY_NAME])
+        self.assertEqual(set(run.task_overlays), {"web-shared", "web-closed"})
+        shared = run.task_overlays["web-shared"]["services"]
+        self.assertEqual(shared["api"], {"networks": ["default", executors.GATEWAY_NAME], "dns": [ROUTE["address"]]})
+        self.assertFalse({"networks", "dns"} & set(shared["main"]))
+        self.assertEqual(shared["main"]["environment"], run.overlay["services"]["main"]["environment"])
+        self.assertNotIn("networks", run.task_overlays["web-closed"])
+        self.assertNotIn("HTTPS_PROXY", run.task_overlays["web-closed"]["services"]["main"]["environment"])
+        self.assertTrue(any("1 个任务自己限制了网络（如 web-closed），只有这些任务不经网关" in line for line in logged), logged)
+
+    def test_task_overlays_are_shipped_beside_the_shared_one_and_picked_by_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.task(root, "web-shared", compose="services:\n  main:\n    network_mode: service:api\n  api:\n    image: x\n")
+            run, _, _ = self.stage(root, json.dumps(ROUTE), task_filters=["web-shared"])
+            shipped = root / "shipped"
+
+            def ship(_executor, source, names, _destination, **_kwargs):
+                for name in names:
+                    (shipped / name).parent.mkdir(parents=True, exist_ok=True)
+                    (shipped / name).write_bytes((source / name).read_bytes())
+            with patch.object(executors, "ship", ship):
+                run.upload_run(run.remote_spec())
+
+            class Environment:
+                def __init__(self, task):
+                    self.environment_dir = root / task / "environment"
+
+                @staticmethod
+                def _normalize_extra_docker_compose_paths(paths):
+                    return [Path(path) for path in paths]
+            task_overlays.install(Environment)
+            common = shipped / executors.COMPOSE_OVERLAY
+            own, = Environment("web-shared")._normalize_extra_docker_compose_paths([common])
+            self.assertEqual(json.loads(own.read_text()), run.task_overlays["web-shared"])
+            self.assertEqual(Environment("web-1")._normalize_extra_docker_compose_paths([common]), [common])
+            self.assertEqual(Environment("web-shared")._normalize_extra_docker_compose_paths([]), [])
+
     def test_only_the_tasks_the_launch_selects_decide_whether_the_gateway_is_used(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.task(root, "web-1")
             self.task(root, "restricted", toml='[environment]\nallow_internet = false\n')
             run, _, _ = self.stage(root, json.dumps(ROUTE))
-            self.assertEqual(run.overlay["networks"]["default"], {"internal": True})
+            self.assertEqual((run.overlay["networks"]["default"], run.task_overlays), ({"internal": True}, {}))
             registry, _, _ = self.stage(root, json.dumps(ROUTE), task_filters=None,
                                         registry_download={"ref": "r", "cache": tmp, "filters": ["web-1"]})
             self.assertEqual(registry.task_patterns(), ["web-1"])
             prefixed, _, _ = self.stage(root, json.dumps(ROUTE), task_filters=["terminal-bench/restricted"])
             self.assertNotIn("networks", prefixed.overlay or {})
 
-    def test_a_run_keeps_direct_egress_when_a_task_owns_its_network_or_the_gateway_is_down(self):
+    def test_a_run_keeps_direct_egress_when_every_task_restricts_its_network_or_the_gateway_is_down(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.task(root, "web-1", toml='[verifier]\nnetwork_mode = "no-network"\n')
             run, probes, logged = self.stage(root, json.dumps(ROUTE))
         self.assertNotIn("networks", run.overlay or {})
         self.assertFalse(any("metacodes-gateway" in probe for probe in probes), probes)
-        self.assertTrue(any("自己设置了网络" in line for line in logged), logged)
+        self.assertTrue(any("自己限制了网络" in line for line in logged), logged)
         self.assertEqual(run.remote_spec(upstream="https://gw.example")["relay"]["bind"], "172.17.0.1")
         with tempfile.TemporaryDirectory() as tmp:
             self.task(Path(tmp), "web-1")
