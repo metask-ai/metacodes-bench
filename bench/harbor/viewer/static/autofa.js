@@ -51,6 +51,17 @@ const priorities = {
   P2: 'MetaCodes 未稳定通过，其他都没有稳定通过',
   P3: 'MetaCodes 稳定通过',
 };
+const runEnds = {
+  max_turns: '达到轮数上限，被截断',
+  timeout: '达到用时上限，被截断',
+  output_tokens: '达到输出 Token 上限，被截断',
+  context_length: '超出上下文窗口，被截断',
+  budget: '用完成本预算，被截断',
+  empty_reply: '未被截断，模型返回空回复后结束',
+  completed: '未被截断，Agent 自行结束',
+  unrecorded: '未记录截断',
+  other: '异常或其他原因停止',
+};
 const levels = {
   all: ['稳定通过', 'pass'],
   some: ['部分通过', 'env'],
@@ -907,6 +918,15 @@ function explanation(r) {
     '暂无归因'
   );
 }
+function duration(seconds) {
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 1) return Math.round(seconds) + ' 秒';
+  return minutes < 60 ? minutes + ' 分钟' : Math.floor(minutes / 60) + ' 小时 ' + (minutes % 60) + ' 分钟';
+}
+function runEnd(r) {
+  const used = [r.turns != null && r.turns + ' 轮', r.agent_seconds != null && '用时 ' + duration(r.agent_seconds)];
+  return r.run_end && small(['结束方式：' + runEnds[r.run_end], ...used.filter(Boolean)].join(' · '));
+}
 function showPatterns(p) {
   if (!p) {
     popup('错误模式', div('pad stack', '当前评测结果暂无命中。可在「开始分析」中勾选探索错误模式。'), true);
@@ -965,6 +985,7 @@ function editor(r) {
     'panel pad stack',
     h('h3', '', 'AutoFA 归因'),
     div('flex', tag(cat(r)), bold(label(r))),
+    runEnd(r),
     translatable(h('p', 'muted', explanation(r))),
   );
   if (!board.can_edit || ['pass', 'running'].includes(cat(r))) return form;

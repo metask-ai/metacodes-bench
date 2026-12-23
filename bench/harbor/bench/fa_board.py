@@ -339,7 +339,12 @@ class Board:
                     or r["status"] == "running"
                 ):
                     complete = False
-                trials.append({"agent": agent, **{k: r.get(k) for k in TRIAL_FIELDS}})
+                trials.append({
+                    "agent": agent,
+                    **{k: r.get(k) for k in TRIAL_FIELDS},
+                    "run_end": data.run_end(r),
+                    "agent_seconds": (r.get("phases") or {}).get("agent"),
+                })
             sources.append(
                 {"agent": agent, "profile": record["id"], "complete": complete, "options": options_for_agent}
             )

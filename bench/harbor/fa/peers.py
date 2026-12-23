@@ -10,6 +10,7 @@ from unittest import mock
 
 from bench.harbor.bench import data
 from bench.harbor.bench.runner import atomic_json
+from bench.harbor.fa import run_record
 
 PAGE_CHARACTERS = 20_000
 OUTCOME_CHARACTERS = 4_000
@@ -80,6 +81,7 @@ class PeerTraces:
                 "peer": agent,
                 "result": peer["status"],
                 "steps": len(detail["steps"]),
+                "run": run_record.describe(self.directory / "peers" / peer["job"] / peer["trial"]),
                 "last_step": detail["rendered"][-1][-OUTCOME_CHARACTERS:] if detail["rendered"] else "",
                 "verifier_output": (detail["verifier_output"] or "")[-OUTCOME_CHARACTERS:],
             })
@@ -119,14 +121,14 @@ class PeerTraces:
 
         return invoke
 
-    def tools(self, review: Any) -> List[Any]:
+    def tools(self, review: Any, specs: List[Any]) -> List[Any]:
         peer = {"type": "string", "enum": list(self.peers)}
 
         def schema(properties: Dict[str, Any], required: List[str]) -> Dict[str, Any]:
             return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
 
         own = [(name, description, arguments, self.gated(call) if name == "submit_classification" else call)
-               for name, description, arguments, call in type(review).specs(review)]
+               for name, description, arguments, call in specs]
         return [
             *own,
             ("list_peer_traces", "List other agents' traces of this task with result, last step and verifier output.",
@@ -146,14 +148,18 @@ class PeerTraces:
 def with_peers(session: Callable[..., Dict[str, Any]], directory: Path,
                trial_of: Dict[str, str]) -> Callable[..., Dict[str, Any]]:
     peers = load(directory)
+    records = run_record.load(directory)
 
     def run(*, review: Any, system_prompt: str, **options: Any) -> Dict[str, Any]:
         trial = trial_of[review.incident["source_provenance"]["task_id"]]
+        record = run_record.RunRecord(records[trial])
+        prompt = system_prompt + run_record.INSTRUCTIONS
         if not peers.get(trial):
-            return session(review=review, system_prompt=system_prompt, **options)
+            review.specs = lambda: record.tools(type(review).specs(review))
+            return session(review=review, system_prompt=prompt, **options)
         traces = PeerTraces(directory, peers[trial])
-        review.specs = lambda: traces.tools(review)
-        result = session(review=review, system_prompt=system_prompt + INSTRUCTIONS, **options)
+        review.specs = lambda: traces.tools(review, record.tools(type(review).specs(review)))
+        result = session(review=review, system_prompt=prompt + INSTRUCTIONS, **options)
         return {**result, "peer_traces": traces.used()}
 
     return run

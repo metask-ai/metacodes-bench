@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from bench.harbor.bench.data import VALID
 from bench.harbor.bench.fa_board import HARNESSES
 from bench.harbor.bench.runner import atomic_json
 from bench.harbor.bench.workbench import open_local
@@ -72,7 +73,7 @@ def results_dir(state_dir: Path, mode: str, job: str, *, group: Optional[str] = 
 
 def autofa_skip_reason(cell: Dict[str, Any]) -> Optional[str]:
     reward = cell.get("reward")
-    if cell.get("exception"):
+    if cell.get("exception") and cell.get("status") not in VALID:
         return f"Harbor 记录了异常 {cell['exception']}"
     if isinstance(reward, bool) or not isinstance(reward, (int, float)):
         return "没有得分"

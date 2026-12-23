@@ -13,7 +13,7 @@ import yaml
 
 from bench.harbor.bench import data, fa_board, triage
 from bench.harbor.bench.runner import atomic_json
-from bench.harbor.fa import batch, classify, cli, discover, peers, runner, translate
+from bench.harbor.fa import batch, classify, cli, discover, peers, run_record, runner, translate
 from bench.tests.posix_only import POSIX
 
 AUTOFA_RUN = Path(__file__).resolve().parent / "fixtures" / "autofa_run"
@@ -85,6 +85,11 @@ class FaBoardTest(unittest.TestCase):
         self.assertEqual(codes()[2:5], ["wait", "review", "TOOL-MT"])
         self.board.review({**review, "code": None})
         self.assertEqual(codes()[4], "OWN-IF")
+
+    def test_board_shows_the_recorded_limit_that_ended_a_trial(self):
+        self.views["pi"]["rows"][0].update(stop_reason="max_turns", phases={"agent": 12302.5})
+        trial = next(r for r in self.board.matrix()["trials"] if r["agent"] == "pi" and r["trial"] == "t__1")
+        self.assertEqual((trial["run_end"], trial["agent_seconds"]), ("max_turns", 12302.5))
 
     def test_board_keeps_only_tasks_every_agent_has_a_valid_result_for(self):
         self.records[0]["items"][0]["status"] = "running"
@@ -270,9 +275,8 @@ class FaRunnerTest(unittest.TestCase):
             run("hard", "fail", 3), run("other", "fail", 1), run("other", "fail", 2),
         ]}], "job")
         self.assertEqual(runner.select_trials(view, None, [], 2, autofa_failures=True), {
-            "tasks": ["hard", "other"], "trials": ["hard__3", "other__1"],
-            "skipped": [{"trial": "hard__1", "reason": "Harbor 记录了异常 AgentTimeoutError"},
-                        {"trial": "hard__2", "reason": "得分 0.5"}]})
+            "tasks": ["hard"], "trials": ["hard__1", "hard__3"],
+            "skipped": [{"trial": "hard__2", "reason": "得分 0.5"}]})
 
 
 def analysis(fa_dir, analysis_id, mode, status, finished_at, run_dir=None):
@@ -286,7 +290,8 @@ def write_trial(job_dir, trial, reward, steps):
     atomic_json(job_dir / trial / "config.json", {"trial_name": trial})
     atomic_json(job_dir / trial / "result.json", {
         "task_name": "terminal-bench/layout", "trial_name": trial, "verifier_result": {"rewards": {"reward": reward}},
-        "started_at": "2026-12-10T10:00:00Z", "finished_at": "2026-12-10T11:00:00Z"})
+        "started_at": "2026-12-10T10:00:00Z", "finished_at": "2026-12-10T11:00:00Z",
+        "agent_execution": {"started_at": "2026-12-10T10:10:00Z", "finished_at": "2026-12-10T10:40:00Z"}})
     atomic_json(job_dir / trial / "agent" / "trajectory.json", {
         "schema_version": "ATIF-v1.8", "session_id": trial,
         "agent": {"name": "metacodes", "version": "0", "model_name": "model"}, "steps": steps})
@@ -489,6 +494,7 @@ class FaPeersTest(unittest.TestCase):
             peer = {"agent": "codex", "job": "peer", "trial": "layout__done", "status": "pass"}
             unread = {**peer, "agent": "pi", "trial": "layout__cutoff", "status": "fail"}
             peers.save(directory, [{"trial": "layout__cutoff", "peers": [peer, unread]}])
+            run_record.save(directory, exported["dir"], ["layout__cutoff"])
             work = directory / "autofa"
             work.mkdir()
             config = work / "classify.yaml"
@@ -507,6 +513,10 @@ class FaPeersTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "list_peer_traces"):
                     tools["submit_classification"](**submission)
                 overview = tools["list_peer_traces"]()["peers"]
+                self.assertEqual(overview[0]["run"]["agent_seconds"], 1800)
+                with self.assertRaisesRegex(ValueError, "read_run_record"):
+                    tools["submit_classification"](**submission)
+                tools["read_run_record"]()
                 self.assertEqual([(p["peer"], p["result"], p["steps"]) for p in overview],
                                  [("codex", "pass", 3), ("pi", "fail", 2)])
                 self.assertIn("Done. The config is written.", tools["read_peer_trace"](peer="codex")["content"])
@@ -525,6 +535,67 @@ class FaPeersTest(unittest.TestCase):
             row = json.loads((directory / "classifications.jsonl").read_text(encoding="utf-8"))
             self.assertEqual(row["rationale"], "codex finished the file")
             self.assertEqual(row["peers"], [peer])
+
+    def test_reviewer_of_a_timed_out_trial_reads_the_time_limit_before_submitting(self):
+        from autofa.taxonomy import agentic_review
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"AUTOFA_HOME": f"{temp}/home"}):
+            directory = runner.results_dir(Path(temp), "classify", "job")
+            exported = export_two_trials("job", None, [], None, store=None, jobs_dir=None, out=directory / "input")
+            timed_out, crashed = exported["dir"] / "layout__cutoff", exported["dir"] / "layout__done"
+            for trial, exception in ((timed_out, "AgentTimeoutError"), (crashed, "RuntimeError")):
+                result = json.loads((trial / "result.json").read_text(encoding="utf-8"))
+                atomic_json(trial / "result.json", {**result, "exception_info": {
+                    "exception_type": exception, "exception_message": "stopped after 1800 seconds"}})
+                (trial / "exception.txt").write_text(exception, encoding="utf-8")
+            trials = [timed_out.name, crashed.name]
+            for _ in range(2):
+                run_record.save(directory, exported["dir"], trials)
+                run_record.admit_scored(exported["dir"], trials)
+            self.assertTrue((crashed / "exception.txt").is_file())
+            work = directory / "autofa"
+            work.mkdir()
+            config = work / "classify.yaml"
+            config.write_text(yaml.safe_dump(classify.autofa_config(exported["dir"], work, 2, 1, "claude")),
+                              encoding="utf-8")
+            read = []
+
+            def session(*, review, system_prompt, **_):
+                tools = {name: call for name, _, _, call in review.specs()}
+                self.assertTrue(system_prompt.endswith(run_record.INSTRUCTIONS))
+                with self.assertRaisesRegex(ValueError, "read_run_record"):
+                    tools["submit_classification"]()
+                read.append(tools["read_run_record"]())
+                tools["update_review_status"](
+                    task_context_checked=True, outcome_checked=True, recovery_checked=True,
+                    counterevidence_checked=True, candidate_leaves=["no_supported_failure"], unresolved_questions=[])
+                tools["read_evidence"](field="incident")
+                tools["submit_classification"](
+                    selected_code="no_supported_failure", rationale="cut off at 1800 s", diagnosis=DIRECT_DIAGNOSIS,
+                    citation_ids=[], abstention_reason="insufficient_evidence")
+                return {"status": "success", "usage": {}}
+
+            with mock.patch.object(agentic_review, "_run_restricted_session", session), \
+                    mock.patch.object(agentic_review, "_preflight_harness", return_value=None), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(classify.run_autofa(config, "claude"), 0)
+            self.assertEqual([(r["ended_by"], r["exception_message"], r["agent_seconds"]) for r in read],
+                             [("timeout", "stopped after 1800 seconds", 1800)])
+
+    def test_run_end_separates_limits_from_a_run_that_stopped_by_itself(self):
+        rows = [
+            ({"stop_reason": "max_turns"}, "max_turns"),
+            ({"cause": "limit: output_tokens", "exception": "NonZeroAgentExitCodeError"}, "output_tokens"),
+            ({"exception": "ContextLengthExceededError"}, "context_length"),
+            ({"status": "timeout", "exception": "AgentTimeoutError"}, "timeout"),
+            ({"stop_reason": "teamwork_budget_exhausted"}, "budget"),
+            ({"stop_reason": "end_turn", "empty_final": True}, "empty_reply"),
+            ({"stop_reason": "end_turn"}, "completed"),
+            ({"exception": "RuntimeError", "stop_reason": "end_turn"}, "other"),
+            ({}, "unrecorded"),
+            ({"status": "running"}, None),
+        ]
+        self.assertEqual([data.run_end({"status": "fail", **row}) for row, _ in rows], [end for _, end in rows])
+        self.assertLessEqual({end for _, end in rows if end}, set(run_record.MEANINGS))
 
     def test_long_peer_traces_are_paged_without_losing_steps(self):
         traces = peers.PeerTraces(Path(), [{"agent": "pi"}])

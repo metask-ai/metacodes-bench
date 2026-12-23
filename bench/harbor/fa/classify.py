@@ -14,7 +14,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 import yaml
 
 from bench.harbor.bench.runner import atomic_json
-from bench.harbor.fa import peers, runner
+from bench.harbor.fa import peers, run_record, runner
 
 NO_FAILURE = "no_supported_failure"
 RESULT_POLL_S = 2.0
@@ -163,7 +163,7 @@ def prepare(args, root: Path, store, jobs_dir: Path) -> Path:
     update(directory, tasks=exported["tasks"], trials=exported["trials"], skipped=exported["skipped"])
     if exported["skipped"]:
         listed = "、".join(f"{entry['trial']}（{entry['reason']}）" for entry in exported["skipped"])
-        print(f"跳过 {len(exported['skipped'])} 个失败 trial：AutoFA 只归因 Harbor 未记录异常且得分 ≤ 0 的 trial。{listed}")
+        print(f"跳过 {len(exported['skipped'])} 个失败 trial：AutoFA 只归因得分 ≤ 0 且不是因基础设施异常失效的 trial。{listed}")
     return directory
 
 
@@ -209,6 +209,8 @@ def run_prepared(directory: Path, job: str, workers: int, harness: str) -> int:
     analysis = update(directory, status="running", error=None, finished_at=None, harness=harness,
                       autofa_run_dir=str(directory / "autofa"))
     job_dir = directory / "input" / job
+    run_record.save(directory, job_dir, analysis["trials"])
+    run_record.admit_scored(job_dir, analysis["trials"])
     work = directory / "autofa"
     work.mkdir(parents=True, exist_ok=True)
     config = work / "classify.yaml"
