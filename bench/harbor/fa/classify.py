@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 import yaml
 
@@ -15,6 +17,7 @@ from bench.harbor.bench.runner import atomic_json
 from bench.harbor.fa import peers, runner
 
 NO_FAILURE = "no_supported_failure"
+RESULT_POLL_S = 2.0
 
 
 def autofa_config(job_dir: Path, work: Path, n_trials: int, workers: int, harness: str) -> Dict[str, Any]:
@@ -33,19 +36,21 @@ def autofa_config(job_dir: Path, work: Path, n_trials: int, workers: int, harnes
     }
 
 
+@lru_cache(maxsize=None)
+def rollout_steps(evidence: Path) -> Tuple[str, Dict[int, int]]:
+    row = json.loads(evidence.read_text(encoding="utf-8"))
+    trace = ((row.get("artifact_source") or {}).get("trace") or {}).get("steps") or []
+    mapping = {}
+    for step in trace:
+        meta = step.get("metadata") or {}
+        atif_step = str(meta.get("source_event_id") or "").split(".")[0]
+        if isinstance(meta.get("event_idx"), int) and atif_step.isdigit():
+            mapping[meta["event_idx"]] = int(atif_step)
+    return str(row.get("task_id")), mapping
+
+
 def event_steps(cache: Path) -> Dict[str, Dict[int, int]]:
-    steps: Dict[str, Dict[int, int]] = {}
-    for path in sorted(cache.glob("*/*.json")):
-        row = json.loads(path.read_text(encoding="utf-8"))
-        trace = ((row.get("artifact_source") or {}).get("trace") or {}).get("steps") or []
-        mapping = {}
-        for step in trace:
-            meta = step.get("metadata") or {}
-            atif_step = str(meta.get("source_event_id") or "").split(".")[0]
-            if isinstance(meta.get("event_idx"), int) and atif_step.isdigit():
-                mapping[meta["event_idx"]] = int(atif_step)
-        steps[str(row.get("task_id"))] = mapping
-    return steps
+    return dict(rollout_steps(path) for path in sorted(cache.glob("*/*.json")))
 
 
 def event_index(ref: Any) -> Optional[int]:
@@ -116,7 +121,7 @@ def convert(records: Iterable[Dict[str, Any]], trial_of: Dict[str, str], tasks: 
         trial = trial_of.get(rollout)
         if record.get("status") == "ok" and trial in tasks:
             latest[trial] = classification(record, trial, tasks[trial], steps.get(rollout, {}))
-    return [latest[trial] for trial in tasks if trial in latest]
+    return list(latest.values())
 
 
 def write_classifications(directory: Path, job_dir: Path, trials: List[str]) -> int:
@@ -179,6 +184,27 @@ def run(args, root: Path, store, jobs_dir: Path) -> int:
     return run_prepared(directory, args.job, args.workers, args.harness)
 
 
+def growth(process: subprocess.Popen, output: Path) -> Iterator[int]:
+    written = 0
+    while process.poll() is None:
+        size = output.stat().st_size if output.exists() else 0
+        if size != written:
+            written = size
+            yield size
+        time.sleep(RESULT_POLL_S)
+
+
+def classify_live(command: List[str], directory: Path, job_dir: Path, trials: List[str]) -> int:
+    with subprocess.Popen(command, env=runner.subscription_env()) as process:
+        try:
+            for _ in growth(process, directory / "autofa" / "classifications.jsonl"):
+                write_classifications(directory, job_dir, trials)
+        except BaseException:
+            process.kill()
+            raise
+    return process.returncode
+
+
 def run_prepared(directory: Path, job: str, workers: int, harness: str) -> int:
     analysis = update(directory, status="running", error=None, finished_at=None, harness=harness,
                       autofa_run_dir=str(directory / "autofa"))
@@ -189,8 +215,8 @@ def run_prepared(directory: Path, job: str, workers: int, harness: str) -> int:
     config.write_text(yaml.safe_dump(autofa_config(job_dir, work, len(analysis["trials"]), workers, harness),
                                      allow_unicode=True, sort_keys=False), encoding="utf-8")
     print(f"用 {runner.HARNESSES[harness]} 归因 {len(analysis['trials'])} 个失败 trial；结果目录：{directory}", flush=True)
-    status = subprocess.run([sys.executable, "-m", "bench.harbor.fa.classify", str(config), harness],
-                            env=runner.subscription_env()).returncode
+    status = classify_live([sys.executable, "-m", "bench.harbor.fa.classify", str(config), harness],
+                           directory, job_dir, analysis["trials"])
     done = write_classifications(directory, job_dir, analysis["trials"])
     error = None if status == 0 else f"AutoFA 分类退出码 {status}；已完成 {done} 条，可用 --resume {directory.name} 续跑"
     finish(directory, error)

@@ -1936,10 +1936,21 @@ engine (分析引擎) chosen in the confirmation signed in on it: Claude Code
 runs on that subscription: AutoFA drives Codex with `codex_auth = "login"`, and
 the analysis process drops `ANTHROPIC_API_KEY`, `CLAUDE_CODE_API_KEY`,
 `CLAUDE_API_KEY`, `OPENAI_API_KEY` and `CODEX_API_KEY` so no API key is billed.
+Confirming first runs AutoFA's own sign-in check and refuses to start when the
+engine is not signed in. On macOS, Claude Code keeps its login in the login
+keychain, so the workbench has to run in the user's login session (a
+LaunchAgent, not a LaunchDaemon) to use it.
 Confirmation spends that subscription's quota on pending failures. Optional
 discovery uses the same engine on one job, preferring mixed outcomes, then runs
 the resulting detectors locally on the remaining eligible jobs. This can also
-run after classification. The workbench saves results alongside CLI analyses
+run after classification.
+
+While a batch runs, the page shows how many of its pending failures have a
+diagnosis (**已完成 12/76 条归因**) and lists each one under **本次归因结果** within
+seconds of the engine finishing it; the matrix updates with it. Discovery has no
+per-trace results: its patterns appear when a job has been scanned.
+
+The workbench saves results alongside CLI analyses
 and writes progress to `bench/fa/batch.json` and logs to
 `bench/fa/batches/<id>/worker.log`. Retrying skips completed diagnoses.
 

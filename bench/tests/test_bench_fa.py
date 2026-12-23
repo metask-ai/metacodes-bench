@@ -3,6 +3,7 @@ import io
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -114,7 +115,8 @@ class FaBoardTest(unittest.TestCase):
 
     @unittest.skipUnless(POSIX, "AutoFA 依赖 fcntl")
     @mock.patch("bench.harbor.bench.fa_board.subprocess.Popen")
-    def test_batch_classifies_only_pending_and_scans_existing_labels_and_passes(self, popen):
+    @mock.patch("bench.harbor.bench.fa_board.engine_problem", return_value="")
+    def test_batch_classifies_only_pending_and_scans_existing_labels_and_passes(self, _, popen):
         popen.return_value.poll.return_value = None
         request = {"jobs": {"codex": ["t__1"], "pi": ["t__1"], "metacodes": ["t__1"]}, "discover": True}
         with self.assertRaisesRegex(ValueError, "未知的分析引擎"):
@@ -140,10 +142,27 @@ class FaBoardTest(unittest.TestCase):
                 mock.patch.object(batch, "materialize"), \
                 mock.patch.object(discover, "run_discovery", return_value=self.root) as explore, \
                 mock.patch.object(discover, "run_detection") as detect:
-            self.assertEqual(batch.execute(None, self.root, plan, lambda stage: None), ["codex"])
-            classify_job.assert_called_once_with(None, self.root, "codex", plan["jobs"]["codex"], "codex")
+            self.assertEqual(batch.execute(None, self.root, plan, lambda stage: None, print), ["codex"])
+            classify_job.assert_called_once_with(None, self.root, "codex", plan["jobs"]["codex"], "codex", print)
             self.assertEqual(explore.call_args.args[-1], "codex")
             self.assertEqual(detect.call_count, 2)
+
+
+    @unittest.skipUnless(POSIX, "AutoFA 依赖 fcntl")
+    def test_signed_out_engine_is_refused_before_a_batch_is_created(self):
+        request = {"jobs": {"codex": ["t__1"]}, "harness": "claude"}
+        signed_out = mock.Mock(returncode=1, stdout="Claude Code is unavailable: not signed in\n", stderr="")
+        with mock.patch.object(fa_board.subprocess, "run", return_value=signed_out), \
+                self.assertRaisesRegex(ValueError, "Claude Code 未登录.*claude auth login"):
+            self.board.start(request)
+        self.assertFalse((self.root / "fa" / "batch.json").exists())
+
+    def test_status_lists_the_results_the_batch_has_so_far(self):
+        atomic_json(self.root / "fa" / "batch.json", {"total": 2, "analyses": ["now"]})
+        self.wb.fa_analysis.return_value = {"analysis": {"job": "codex"}, "classifications": [{"trial": "t__1"}]}
+        status = self.board.status()
+        self.wb.fa_analysis.assert_called_once_with("now")
+        self.assertEqual((status["total"], status["results"]), (2, [{"job": "codex", "trial": "t__1"}]))
 
 
 class FaRunnerTest(unittest.TestCase):
@@ -525,6 +544,30 @@ class FaClassifyTest(unittest.TestCase):
             self.assertEqual(classify.write_classifications(directory, directory / "input" / "job", ["cad__a"]), 1)
             row = json.loads((directory / "classifications.jsonl").read_text(encoding="utf-8"))
             self.assertEqual((row["task"], row["code"], row["critical_step"]), ("cad", "RSN-UAI", 8))
+
+    def test_each_result_is_readable_while_the_engine_is_still_running(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(classify, "RESULT_POLL_S", 0.02):
+            directory = Path(temp)
+            (directory / "autofa").mkdir()
+            for trial in ("cad__a", "cad__b"):
+                (directory / "input" / "job" / trial).mkdir(parents=True)
+                (directory / "input" / "job" / trial / "result.json").write_text("{}", encoding="utf-8")
+            engine = (
+                "import sys, time\n"
+                "from pathlib import Path\n"
+                "root, first, second = Path(sys.argv[1]), sys.argv[2], sys.argv[3]\n"
+                "with (root / 'autofa' / 'classifications.jsonl').open('a') as out:\n"
+                "    print(first, file=out, flush=True)\n"
+                "    deadline = time.monotonic() + 20\n"
+                "    shown = root / 'classifications.jsonl'\n"
+                "    while not (shown.exists() and 'cad__a' in shown.read_text()):\n"
+                "        if time.monotonic() > deadline: sys.exit(3)\n"
+                "        time.sleep(0.02)\n"
+                "    print(second, file=out)\n")
+            command = [sys.executable, "-c", engine, temp, *(json.dumps(record(t)) for t in ("cad__a", "cad__b"))]
+            job_dir = directory / "input" / "job"
+            self.assertEqual(classify.classify_live(command, directory, job_dir, ["cad__a", "cad__b"]), 0)
+            self.assertEqual(classify.write_classifications(directory, job_dir, ["cad__a", "cad__b"]), 2)
 
     def test_maps_rollout_ids_back_to_trials(self):
         with tempfile.TemporaryDirectory() as temp:
