@@ -6,7 +6,7 @@ from __future__ import annotations
 import subprocess
 from typing import Callable, Dict, Optional
 
-from bench.harbor.bench import executors, monitor
+from bench.harbor.bench import executors, monitor, overseas_alert
 from bench.harbor.bench.executors import SshExecutor
 from bench.harbor.bench.runner import ACTIVE, settings
 
@@ -38,21 +38,29 @@ class EgressGuard:
         self.pause = pause
         self.runner = runner
         self.failures: Dict[str, int] = {}
-        self.limited_on: Dict[str, str] = {}
+        self.alerts = overseas_alert.OverseasAlerts(manager.config_path.with_name("overseas-alerts.json"), runner)
 
     def check(self) -> Optional[str]:
+        try:
+            return self.watch()
+        finally:
+            self.alerts.dispatch()
+
+    def watch(self) -> Optional[str]:
         configured, default = executors.configured(settings(self.manager.config_path))
-        busy = {run.get("executor") or default for run in self.manager.runs() if run.get("status") in ACTIVE}
+        active: Dict[str, list] = {}
+        for run in self.manager.runs():
+            if run.get("status") in ACTIVE:
+                active.setdefault(run.get("executor") or default, []).append(run["name"])
         for executor in configured:
-            if executor.name not in busy or not isinstance(executor, SshExecutor):
+            if executor.name not in active or not isinstance(executor, SshExecutor):
                 self.failures.pop(executor.name, None)
                 continue
             probed = probe(executor, self.manager, self.runner)
             if probed is None:
                 continue
             usage = overseas(executor, probed)
-            if usage and usage["state"] == "exceeded" and self.limited_on.get(executor.name) != usage["date"]:
-                self.limited_on[executor.name] = usage["date"]
+            if usage and usage["state"] != "ok" and self.alerts.raised(executor, usage, active[executor.name]):
                 reason = f"执行机器 {executor.name} 的境外流量到了每日上限（{monitor.overseas_text(usage)}）"
                 self.pause(reason)
                 return reason

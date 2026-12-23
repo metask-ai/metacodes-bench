@@ -356,6 +356,7 @@ class SshExecutor:
     gateway_docker: bool = False
     gateway_cache_gb: Optional[int] = None
     gateway_overseas_daily_gb: Optional[int] = None
+    gateway_overseas_issue: Optional[Tuple[str, str]] = None
     gateway_forward_port: Optional[int] = None
     gateway_forward_names: Tuple[str, ...] = ()
     gateway_forward_allow: Tuple[str, ...] = ()
@@ -416,6 +417,8 @@ class SshExecutor:
                                                ("siblings", list(self.gateway_siblings) or None),
                                                ("docker", self.gateway_docker), ("cache_gb", self.gateway_cache_gb),
                                                ("overseas_daily_gb", self.gateway_overseas_daily_gb),
+                                               ("overseas_issue", self.gateway_overseas_issue and dict(
+                                                   zip(OVERSEAS_ISSUE_KEYS, self.gateway_overseas_issue))),
                                                ("forward", self.gateway_forward_port and {
                                                    "port": self.gateway_forward_port,
                                                    "names": list(self.gateway_forward_names),
@@ -627,8 +630,11 @@ def network_fields(name: str, entry: Dict) -> Dict:
 
 
 GATEWAY_HELP = ('gateway 只能是布尔值，或 {"serve_port": 端口, "parent": "执行机器名", "siblings": ["执行机器名", ...], '
-                '"docker": 布尔值, "cache_gb": 整数, "overseas_daily_gb": 整数, "forward": {"port": 端口, "names": ["公网地址或域名", ...], '
+                '"docker": 布尔值, "cache_gb": 整数, "overseas_daily_gb": 整数, '
+                '"overseas_issue": {"workspace": "Multica 工作区 ID", "agent": "agent ID"}, "forward": {"port": 端口, "names": ["公网地址或域名", ...], '
                 '"allow": ["IP:端口", ...]}}')
+OVERSEAS_ISSUE_KEYS = ("workspace", "agent")
+MULTICA_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 FORWARD_NAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+")
 FORWARD_HELP = ('gateway.forward 必须是 {"port": 1–65535, "names": ["沙箱连网关用的 IP 或域名", ...], '
                 '"allow": ["不经主机名放行的 IP:端口", ...]}')
@@ -638,7 +644,8 @@ def gateway_fields(name: str, gateway) -> Dict:
     if isinstance(gateway, bool):
         return {"gateway": gateway}
     if not isinstance(gateway, dict) or not gateway or \
-            set(gateway) - {"serve_port", "parent", "siblings", "docker", "cache_gb", "overseas_daily_gb", "forward"}:
+            set(gateway) - {"serve_port", "parent", "siblings", "docker", "cache_gb", "overseas_daily_gb",
+                            "overseas_issue", "forward"}:
         raise ValueError(f"{name}: {GATEWAY_HELP}")
     docker, cache_gb = gateway.get("docker", False), gateway.get("cache_gb")
     if not isinstance(docker, bool):
@@ -648,6 +655,13 @@ def gateway_fields(name: str, gateway) -> Dict:
     daily_gb = gateway.get("overseas_daily_gb")
     if daily_gb is not None and (type(daily_gb) is not int or not 1 <= daily_gb <= 100000):
         raise ValueError(f"{name}: gateway.overseas_daily_gb 必须是 1–100000 的整数（GB）")
+    issue = gateway.get("overseas_issue")
+    if issue is not None:
+        if daily_gb is None or not isinstance(issue, dict) or set(issue) != set(OVERSEAS_ISSUE_KEYS) or \
+                not all(isinstance(value, str) and MULTICA_ID.fullmatch(value) for value in issue.values()):
+            raise ValueError(f'{name}: gateway.overseas_issue 必须是 {{"workspace": Multica 工作区 ID, "agent": agent ID}}（UUID），'
+                             "并且要同时设置 overseas_daily_gb")
+        issue = tuple(issue[key] for key in OVERSEAS_ISSUE_KEYS)
     port, parent, siblings = gateway.get("serve_port"), gateway.get("parent"), gateway.get("siblings", [])
     if port is not None and (type(port) is not int or not 1 <= port <= 65535):
         raise ValueError(f"{name}: gateway.serve_port 必须是 1–65535")
@@ -658,7 +672,7 @@ def gateway_fields(name: str, gateway) -> Dict:
         raise ValueError(f"{name}: gateway.siblings 必须是其他执行机器名称的列表（不含自己和 parent，不重复）")
     return {"gateway": True, "gateway_serve_port": port, "gateway_parent": parent,
             "gateway_siblings": tuple(siblings), "gateway_docker": docker, "gateway_cache_gb": cache_gb,
-            "gateway_overseas_daily_gb": daily_gb,
+            "gateway_overseas_daily_gb": daily_gb, "gateway_overseas_issue": issue,
             **forward_fields(name, gateway.get("forward"), port)}
 
 

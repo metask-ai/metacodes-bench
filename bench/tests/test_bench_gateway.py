@@ -121,6 +121,8 @@ class GatewayScriptTest(unittest.TestCase):
             stats.save()
             again = gateway.Stats(Path(tmp) / gateway.STATS_FILE).snapshot()
         self.assertEqual(again["overseas_days"], {"2026-12-23": 100, "2026-12-24": 47})
+        self.assertEqual(again["overseas_hosts"], {"2026-12-23": {"codeload.github.com": 100},
+                                                   "2026-12-24": {"example.com": 40, "github.com": 7}})
         github = again["domains"]["github.com"]
         self.assertEqual((github["bytes_cached"], github["bytes_fetched"]), (900, 7))
 

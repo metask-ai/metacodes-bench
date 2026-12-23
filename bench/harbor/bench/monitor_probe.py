@@ -21,6 +21,7 @@ DOMAIN_COUNTERS = ("requests", "hits", "misses", "tunnels", "errors", "bytes_cac
                    "from_siblings", "from_parent", "from_local_caches", "for_peers", "for_sandboxes")
 PREPARED = {"present": "hits", "pulled": "misses", "built": "misses", "failed": "failed"}
 READY = ("present", "prepared")
+TOP_HOSTS = 10
 
 
 def read_text(path):
@@ -188,9 +189,14 @@ def gateway_stats(value):
     local = peers.get("local_caches")
     forward = peers.get("forward") if isinstance(peers.get("forward"), dict) else {}
     days = value.get("overseas_days")
+    hosts = value.get("overseas_hosts") if isinstance(value.get("overseas_hosts"), dict) else {}
+    latest = max(hosts, default=None)
     return {"started_at": value.get("started_at") if isinstance(value.get("started_at"), str) else None,
             "overseas_days": {str(day): whole(size) or 0 for day, size in sorted(days.items())}
             if isinstance(days, dict) else None,
+            "overseas_top_hosts": {latest: sorted(([str(host), whole(size) or 0] for host, size in hosts[latest].items()),
+                                                  key=lambda row: -row[1])[:TOP_HOSTS]}
+            if latest and isinstance(hosts[latest], dict) else {},
             "cached_domains": [str(d) for d in cached] if isinstance(cached, list) else [],
             "domains": domains, "totals": totals,
             "peers": {"spec": peers.get("spec") if isinstance(peers.get("spec"), dict) else None,

@@ -1636,7 +1636,17 @@ overseas mirror.
 `"gateway": {"overseas_daily_gb": 10}` it also flags 80% of the limit, and
 while runs are active on the machine the workbench pauses the queue once the
 day's bytes reach the limit. 一键继续 resumes it; the same day does not pause
-it again unless the workbench restarts.
+it again.
+
+`"overseas_issue": {"workspace": "<Multica workspace ID>", "agent": "<agent
+ID>"}` next to the limit also has the first
+warning or pause of a day create a Multica issue assigned to that agent, which
+starts its investigation. The issue carries the usage, the hosts with the most
+overseas bytes of the day (`overseas_hosts` in `/_stats`) and the active runs.
+The workbench creates it with the `multica` CLI on its own machine, as the user
+logged in there, and tries again every two minutes until it succeeds.
+`overseas-alerts.json` next to `workbench.json` remembers what was already
+done, so a restart neither pauses nor creates an issue twice.
 - The 监控 page shows the daemon's proxy in the Docker block and marks
   「Docker 拉镜像经缓存网关」 as needing setup while `docker info` reports another
   HTTPS proxy.
