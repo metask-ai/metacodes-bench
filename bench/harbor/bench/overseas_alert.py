@@ -81,11 +81,11 @@ class OverseasAlerts:
             try:
                 issue = self.existing_issue(pending) or self.create_issue(pending)
             except (OSError, ValueError, KeyError) as exc:
-                print(f"bench egress: 境外流量告警的 issue 没建成，稍后重试：{exc}", flush=True)
+                data.log(f"bench egress: 境外流量告警的 issue 没建成，稍后重试：{exc}")
                 continue
             del alert["pending_issue"]
             atomic_json(self.path, {**self.load(), name: {**alert, "issue": issue}})
-            print(f"bench egress: 境外流量告警已派给 {issue}", flush=True)
+            data.log(f"bench egress: 境外流量告警已派给 {issue}")
 
     def existing_issue(self, pending: Dict) -> Optional[str]:
         found = self.multica(pending["workspace"], "issue", "search", pending["title"], "--include-closed")

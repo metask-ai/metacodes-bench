@@ -1555,10 +1555,10 @@ class ProfileManager:
                 try:
                     reason = guard.check()
                 except Exception as exc:  # a failed probe must not stop the watch
-                    print(f"bench egress: {type(exc).__name__}: {exc}", flush=True)
+                    data.log(f"bench egress: {type(exc).__name__}: {exc}")
                     continue
                 if reason:
-                    print(f"bench egress: 已暂停队列：{reason}", flush=True)
+                    data.log(f"bench egress: 已暂停队列：{reason}")
 
         self._egress_thread = threading.Thread(target=watch_egress, name="bench-egress", daemon=True)
         self._egress_thread.start()
