@@ -51,6 +51,12 @@ const priorities = {
   P2: 'MetaCodes 未稳定通过，其他都没有稳定通过',
   P3: 'MetaCodes 稳定通过',
 };
+const findingSources = {
+  autofa: 'AutoFA 归因',
+  claude: 'Claude Code 修订',
+  rule: '规则识别',
+  missing: '缺少可分析的步骤',
+};
 const runEnds = {
   max_turns: '达到轮数上限，被截断',
   timeout: '达到用时上限，被截断',
@@ -88,7 +94,8 @@ let selected,
   loading = 0,
   timer,
   poll,
-  feedOpen;
+  feedOpen,
+  continued;
 const fmt = (n) => String(n).padStart(2, '0');
 const pct = (n, total) => (total ? Math.round((n * 100) / total) + '%' : '—');
 const cat = (r) => board.taxonomy[r.code]?.category || r.code;
@@ -185,6 +192,7 @@ async function api(url, payload) {
 }
 function popup(text, content, short = false) {
   modal.className = short ? 'short' : '';
+  delete modal.dataset.trace;
   const close = button('x', () => modal.close(), icon('x'));
   close.setAttribute('aria-label', '关闭');
   const head = h('h2', '', text);
@@ -263,10 +271,11 @@ function prepare() {
   selected = lookup.get(selected?.key);
 }
 function matches(r) {
-  const { kind, code, agent, pattern, task } = criteria;
+  const { kind, code, agent, pattern, task, unreviewed } = criteria;
   return (
     r &&
     (!task || r.task === task) &&
+    (!unreviewed || r.needs_review) &&
     (!kind || cat(r) === kind) &&
     (!code || code === r.code) &&
     (agent == null || r.a === agent) &&
@@ -283,6 +292,7 @@ function outcome(row) {
   return cat(b) === 'pass' ? 'loss' : 'failed';
 }
 const canDiscover = (items) => items.some((r) => r.scannable && r.code !== 'pass');
+const unreviewed = () => traces.filter((r) => r.needs_review);
 const profileIds = () => Object.fromEntries(board.sources.map((s) => [s.agent, s.profile]));
 const passed = (row) => count('pass', row.cells.filter(Boolean));
 function visible() {
@@ -325,7 +335,7 @@ function selection() {
     h(
       'span',
       '',
-      [c.task, gaps[c.gap], names[c.agent], categories[c.kind], c.code, patterns.find((p) => p.key === c.pattern)?.name]
+      [c.unreviewed && '待人工确认', c.task, gaps[c.gap], names[c.agent], categories[c.kind], c.code, patterns.find((p) => p.key === c.pattern)?.name]
         .filter(Boolean)
         .join(' · '),
       '　',
@@ -906,7 +916,6 @@ function inspector() {
   return [toolbar, div('inspection', table, work)];
 }
 function explanation(r) {
-  if (r.source === 'manual') return '已人工复核，保留原始证据。';
   if (r.source === 'rule') return '环境规则命中 · ' + r.cause;
   if (r.source === 'missing') return '没有可核对的 Agent 步骤，请人工复核。' + (r.cause || '');
   return (
@@ -914,6 +923,7 @@ function explanation(r) {
     r.finding?.abstention_reason ||
     r.finding?.causal_chain?.[0] ||
     r.cause ||
+    (r.source === 'manual' && '已人工确认，没有模型归因。') ||
     { pass: '验证通过，作为对照样本', wait: '等待模型分析', running: '评测中' }[cat(r)] ||
     '暂无归因'
   );
@@ -975,46 +985,139 @@ function showPatterns(p) {
     ),
   );
 }
+function reviewState(r) {
+  if (r.source === 'manual') return div('flex', tag('pass', '已人工确认'), r.revision && small(findingSources.claude));
+  if (r.needs_review) return div('flex', tag('review', '待人工确认'), small(findingSources[r.source]));
+  return null;
+}
+function selectCommand(field) {
+  field.focus();
+  field.select();
+  return document.execCommand('copy');
+}
+function claudeCommand(command) {
+  const field = h('input', 'command');
+  field.readOnly = true;
+  field.value = command;
+  field.setAttribute('aria-label', 'Claude Code 启动命令');
+  const status = small('');
+  const copy = () => {
+    status.textContent = selectCommand(field) ? '已复制。' : '请手动复制选中的命令。';
+  };
+  return {
+    copy,
+    element: div(
+      'note stack',
+      h('p', '', '在运行工作台的机器上打开终端，粘贴执行：'),
+      div('flex', field, button('btn', copy, '复制')),
+      status,
+      small('让 Claude Code 保存修改后，回到此页会自动显示新的归因，再由你确认。'),
+    ),
+  };
+}
+function claudeEntry(r) {
+  const area = div('stack');
+  const error = small('');
+  const open = button('btn', prepareSession, '在 Claude Code 中继续');
+  async function prepareSession() {
+    open.disabled = true;
+    error.textContent = '正在准备 Trace 和对照记录…';
+    try {
+      const { command } = await api('/api/fa/continue', {
+        suite: board.suite,
+        model: board.model,
+        profiles: profileIds(),
+        job: r.job,
+        trial: r.trial,
+      });
+      continued = { key: r.key, revision: r.revision };
+      const { element, copy } = claudeCommand(command);
+      area.replaceChildren(element);
+      copy();
+    } catch (e) {
+      error.textContent = e.message;
+      open.disabled = false;
+    }
+  }
+  area.append(open, error);
+  return area;
+}
+async function showContinued() {
+  if (!continued) return;
+  await showNewResults();
+  const r = traces.find((x) => x.key === continued.key);
+  if (!r || r.revision === continued.revision) return;
+  continued.revision = r.revision;
+  if (modal.open && modal.dataset.trace === r.key) detail(r);
+  notify('Claude Code 已更新归因，请人工确认');
+}
 function editor(r) {
-  const code = board.taxonomy[r.code] ? r.code : 'review';
   const items = [
     ['review', '待复核 · 证据不足'],
+    ['env', '环境 · 未细分'],
     ...Object.entries(board.taxonomy).map(([k, t]) => [k, categories[t.category] + ' / ' + t.name_zh + ' · ' + k]),
   ];
   const form = div(
     'panel pad stack',
-    h('h3', '', 'AutoFA 归因'),
+    h('h3', '', '归因与分类'),
+    reviewState(r),
     div('flex', tag(cat(r)), bold(label(r))),
     runEnd(r),
     translatable(h('p', 'muted', explanation(r))),
   );
   if (!board.can_edit || ['pass', 'running'].includes(cat(r))) return form;
-  const apply = button('btn primary', () => save(input.value), '应用分类');
-  apply.disabled = r.source === 'manual' || code !== 'review';
-  const input = menu('人工调整', items, code, (value) => {
-    apply.disabled = value === r.code;
-  });
-  const undo = button('link', () => save(null), '撤销人工分类');
+  const waiting = unreviewed().filter((x) => x !== r);
+  const next = waiting.find((x) => x.row.index >= r.row.index) || waiting[0];
+  const apply = button('btn primary', () => save(input.value));
+  const advance = next && button('btn', () => save(input.value, next.key));
+  const input = menu('分类', items, r.code, describe);
+  if (r.code === 'wait') input.selectedIndex = -1;
+  const undo = button('link', () => save(null), '撤销人工确认');
   const error = small('');
-  async function save(value) {
-    apply.disabled = undo.disabled = true;
-    try {
-      await api('/api/fa/review', { job: r.job, trial: r.trial, code: value });
-      modal.close();
-      if (view !== 3 && !matches({ ...r, code: value })) criteria = {};
-      await load();
-      notify('已保存复核结果');
-    } catch (e) {
-      error.textContent = e.message;
-      apply.disabled = undo.disabled = false;
+  function describe() {
+    const action = input.value === r.code ? '确认分类' : '改为此分类并确认';
+    apply.textContent = action;
+    apply.disabled = !input.value || (r.source === 'manual' && input.value === r.code);
+    if (advance) {
+      advance.textContent = '确认，看下一条';
+      advance.disabled = apply.disabled;
     }
   }
+  async function save(value, nextKey) {
+    apply.disabled = undo.disabled = true;
+    if (advance) advance.disabled = true;
+    try {
+      await api('/api/fa/review', { job: r.job, trial: r.trial, code: value, revision: r.revision });
+      modal.close();
+      if (view !== 3 && !matches({ ...r, code: value, needs_review: false })) criteria = {};
+      await load();
+      notify('已保存复核结果');
+      const following = traces.find((x) => x.key === nextKey);
+      if (following) detail(following);
+    } catch (e) {
+      error.textContent = e.message;
+      undo.disabled = false;
+      describe();
+    }
+  }
+  describe();
   form.append(
-    h('label', '', '人工调整 · ' + Object.keys(board.taxonomy).length + ' 个细类', input),
-    div('flex', apply, r.source === 'manual' && undo),
+    h('label', '', '分类 · ' + Object.keys(board.taxonomy).length + ' 个细类', input),
+    div('flex wrap', apply, advance, r.source === 'manual' && undo),
     error,
+    div('divider'),
+    claudeEntry(r),
   );
   return form;
+}
+function findingNotes(f) {
+  return div(
+    'note',
+    translatable(h('p', '', f.rationale || f.abstention_reason || '')),
+    (f.causal_chain || []).map((item) => translatable(h('p', '', item))),
+    (f.citations || []).map((c) => div('terminal', (c.artifact || c.step || '') + ' ' + c.quote)),
+    f.counterfactual && translatable(h('p', '', f.counterfactual)),
+  );
 }
 function detail(r) {
   const f = r.finding;
@@ -1031,14 +1134,11 @@ function detail(r) {
   );
   if (f) {
     evidence.append(
-      h('h3', '', '原始归因 · ' + (f.code || '弃权')),
-      div(
-        'note',
-        translatable(h('p', '', f.rationale || f.abstention_reason || '')),
-        (f.causal_chain || []).map((item) => translatable(h('p', '', item))),
-        (f.citations || []).map((c) => div('terminal', (c.artifact || c.step || '') + ' ' + c.quote)),
-        f.counterfactual && translatable(h('p', '', f.counterfactual)),
-      ),
+      h('h3', '', (r.revision ? 'Claude Code 修订 · ' : '原始归因 · ') + (f.code || '弃权')),
+      findingNotes(f),
+      r.original
+        ? h('details', '', h('summary', '', 'AutoFA 原始归因 · ' + (r.original.code || '弃权')), findingNotes(r.original))
+        : '',
       f.peers?.length > 0
         ? div(
             'flex wrap',
@@ -1048,7 +1148,7 @@ function detail(r) {
             ),
           )
         : '',
-      link('/#/fa/' + encodeURIComponent(r.analysis), '查看分析记录', icon('arrow')),
+      r.analysis ? link('/#/fa/' + encodeURIComponent(r.analysis), '查看分析记录', icon('arrow')) : '',
     );
   }
   const peers = div(
@@ -1065,6 +1165,7 @@ function detail(r) {
     'Trace 详情',
     div('detail', evidence, h('aside', 'stack', editor(r), peers, modes.length > 0 && div('panel pad', modes))),
   );
+  modal.dataset.trace = r.key;
 }
 function start() {
   const pendingAgents = agents.map((_, a) => a).filter((a) => traces.some((r) => r.a === a && r.code === 'wait'));
@@ -1231,6 +1332,18 @@ function heading() {
   go.disabled = busy || Boolean(board.blocked) || idle;
   go.title = board.blocked || (idle ? '当前范围没有待分析记录' : '分析当前范围：' + scopeText());
   const rules = traces.filter((r) => r.source === 'rule').length;
+  const waiting = unreviewed().length;
+  const review = button(
+    'btn',
+    () => {
+      view = 3;
+      selected = other = null;
+      filter({ unreviewed: true });
+    },
+    '待人工确认',
+    h('em', '', waiting),
+  );
+  review.disabled = !waiting;
   return div(
     'heading between',
     div(
@@ -1242,7 +1355,7 @@ function heading() {
       ),
       sources,
     ),
-    div('run', small('规则已识别 ' + rules + ' 条环境故障'), go),
+    div('run', small('规则已识别 ' + rules + ' 条环境故障'), review, go),
   );
 }
 function progressText(info) {
@@ -1379,4 +1492,5 @@ async function load() {
   }
 }
 document.body.classList.toggle('light', localStorage.getItem('fa-theme') === 'light');
+addEventListener('focus', () => showContinued().catch((e) => notify(e.message)));
 load();
