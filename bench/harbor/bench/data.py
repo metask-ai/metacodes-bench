@@ -676,6 +676,8 @@ def run_end(row: Dict[str, Any]) -> Optional[str]:
         return "budget"
     if row.get("exception"):
         return "other"
+    if "unexecuted_tool_call" in (row.get("symptoms") or ()):
+        return "unexecuted_tool_call"
     if row.get("empty_final"):
         return "empty_reply"
     if row.get("stop_reason") == "end_turn":
@@ -728,6 +730,9 @@ SHELL_TOOLS = frozenset({
 })
 UNCLEAN_SYMPTOMS = frozenset({"ended_without_action", "ended_after_edit"})
 EDIT_COMMAND = re.compile(r"^\s*(apply_patch\b|cat\s+(<<-?\s*['\"]?\w+['\"]?\s+)?>)")
+LEAKED_CALL_START = re.compile(r'<[|｜]+DSML[|｜]+ ?invoke name="([^"]+)">')
+LEAKED_CALL_END = re.compile(r"</[|｜]+DSML[|｜]+ ?\w+>\s*$")
+LEAKED_CALL_CHARACTERS = 2000
 MISSING_DEPENDENCY = re.compile(r"command not found|No module named|ModuleNotFoundError")
 VERIFIER_ERROR = re.compile(r"^E\s+([A-Za-z_][\w.]*(?:Error|Exception))\b", re.M)
 TOOL_USAGE_ERROR = re.compile(
@@ -963,6 +968,24 @@ def is_edit(call: Dict[str, Any]) -> bool:
     return name in EDIT_TOOLS or EDIT_COMMAND.match(tool_command(call)) is not None
 
 
+def unexecuted_tool_call(trajectory: Optional[Any]) -> Optional[Dict[str, Any]]:
+    """The tool call the final agent step wrote into its reasoning instead of making it, or None."""
+
+    steps = (trajectory.get("steps") if isinstance(trajectory, dict) else None) or []
+    agent_steps = [step for step in steps if isinstance(step, dict) and step.get("source") == "agent"]
+    if not agent_steps:
+        return None
+    final = agent_steps[-1]
+    if final.get("tool_calls") or (final.get("message") or "").strip():
+        return None
+    reasoning = final.get("reasoning_content") or ""
+    if not LEAKED_CALL_END.search(reasoning):
+        return None
+    starts = list(LEAKED_CALL_START.finditer(reasoning))
+    call = reasoning[starts[-1].start():] if starts else reasoning
+    return {"tool": starts[-1][1] if starts else None, "text": call[-LEAKED_CALL_CHARACTERS:]}
+
+
 def symptoms(
     trial_dir: Path,
     turns: Optional[int],
@@ -984,6 +1007,8 @@ def symptoms(
         found.append("trajectory_missing")
     if agent_steps and not (agent_steps[-1].get("tool_calls") or (agent_steps[-1].get("message") or "").strip()):
         found.append("ended_without_action")
+    if unexecuted_tool_call(trajectory):
+        found.append("unexecuted_tool_call")
     first_generation = number(requests[0].get("generation_ms")) if requests else None
     if first_generation is not None and first_generation >= SLOW_FIRST_REPLY_MS and (
             not agent_s or first_generation >= SLOW_FIRST_REPLY_SHARE * agent_s * 1000):
