@@ -399,7 +399,7 @@ class Board:
             parts.extend(c.get("name") for c in step.get("tool_calls") or [])
             parts.extend(o.get("content") or o.get("text") for o in step.get("observations") or [])
             text = " · ".join(str(part) for part in parts if part)
-            result.append({"id": step.get("id"), "source": step.get("source"), "text": text[:501]})
+            result.append({"id": step.get("id"), "source": step.get("source"), "text": text[:501], "step": step})
         return {"steps": result}
 
     def review(self, payload):
@@ -427,7 +427,8 @@ class Board:
     def translate(self, payload):
         from bench.harbor.fa.translate import translate
 
-        return {"translation": translate(self.root / "translations", payload.get("text"))}
+        return {"translation": translate(self.root / "translations", payload.get("text"),
+                                         payload.get("style", "translation"))}
 
     def start(self, payload):
         if not self.wb.can_launch:

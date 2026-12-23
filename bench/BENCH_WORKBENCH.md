@@ -1944,11 +1944,15 @@ Manual decisions in `bench/fa/reviews.json` take precedence and can be undone.
 A missing diagnosis or invalid trace without agent activity may need review.
 
 **翻译成中文**, in the dialogs here and in the header of the analysis, trace and
-trace comparison pages, shows English diagnoses, agent messages and tool output
-in Chinese; **显示原文** switches back. Only text on screen is translated, by the
-workbench's Claude Code sign-in (Haiku, then Sonnet for text Haiku leaves in
-English), and each translation is saved in `bench/fa/translations/`. Code, commands and quoted evidence stay as recorded,
-and so does any single passage over 8,000 characters. The choice is kept per browser.
+trace comparison pages, translates English diagnoses and replaces each trace
+step with a short Chinese account of what it did and what came of it, the
+recorded step folded under **原始内容**; **显示原文** switches back. Only text on
+screen is translated, by the workbench's Claude Code sign-in (Haiku for
+diagnoses, Sonnet for trace steps and for text Haiku leaves in English), and
+each translation is saved in `bench/fa/translations/`. Quoted evidence stays as
+recorded, and so does a diagnosis passage over 8,000 characters; long step
+content is cut in the middle before it is summarised. The choice is kept per
+browser.
 
 **开始分析** covers the selected tasks and the agents ticked in the
 confirmation, MetaCodes by default. It does not wait for the profiles to

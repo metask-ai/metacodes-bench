@@ -4,6 +4,7 @@
   const MAX_CHARACTERS = 8000;
   const MAX_REQUESTS = 3;
   const ENGLISH_PROSE = /[A-Za-z]{2,}[ ,.:;]+[A-Za-z]{2,}/;
+  const FIELD_CHARACTERS = 2400;
   const originals = new WeakMap();
   const requests = new Map();
   const visible = new Set();
@@ -25,9 +26,9 @@
 
   function runNext() {
     while (running < MAX_REQUESTS && waiting.length) {
-      const { text, resolve, reject } = waiting.pop();
+      const { text, style, resolve, reject } = waiting.pop();
       running += 1;
-      send(text)
+      send(text, style)
         .then(resolve, reject)
         .finally(() => {
           running -= 1;
@@ -36,29 +37,62 @@
     }
   }
 
-  async function send(text) {
+  function clip(text, limit) {
+    if (text.length <= limit) return text;
+    const half = Math.floor(limit / 2) - 20;
+    return text.slice(0, half) + `\n[… ${text.length - 2 * half} characters omitted …]\n` + text.slice(-half);
+  }
+
+  function stepText(step) {
+    const parts = [
+      ['Message', step.message],
+      ['Reasoning', step.reasoning],
+      ...(step.tool_calls || []).map((call) => ['Tool call ' + call.name, call.arguments]),
+      ...(step.observations || []).map((result) => [result.is_error ? 'Error result' : 'Result', result.content]),
+    ];
+    const text = parts
+      .filter(([, content]) => content)
+      .map(([name, content]) => name + ':\n' + clip(String(content), FIELD_CHARACTERS))
+      .join('\n\n');
+    return text && clip(`Step by ${step.source}\n\n${text}`, MAX_CHARACTERS);
+  }
+
+  async function send(text, style) {
     const response = await fetch('/api/fa/translate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, style }),
     });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || '翻译失败');
     return body.translation;
   }
 
-  function request(text) {
-    if (!requests.has(text)) {
-      const result = new Promise((resolve, reject) => waiting.push({ text, resolve, reject }));
-      requests.set(text, result);
-      result.catch(() => requests.delete(text));
+  function request(text, style) {
+    const key = style + text;
+    if (!requests.has(key)) {
+      const result = new Promise((resolve, reject) => waiting.push({ text, style, resolve, reject }));
+      requests.set(key, result);
+      result.catch(() => requests.delete(key));
       runNext();
     }
-    return requests.get(text);
+    return requests.get(key);
+  }
+
+  function summaryOf(chinese, nodes) {
+    const summary = document.createElement('p');
+    summary.className = 'step-summary';
+    summary.textContent = chinese;
+    const original = document.createElement('details');
+    original.className = 'step-original';
+    const heading = document.createElement('summary');
+    heading.textContent = '原始内容';
+    original.append(heading, ...nodes);
+    return [summary, original];
   }
 
   async function showChinese(element) {
-    const text = originals.get(element);
+    const { text, style, nodes } = originals.get(element);
     if (['pending', 'done'].includes(element.dataset.translate)) return;
     if (text.length > MAX_CHARACTERS) {
       element.dataset.translate = 'long';
@@ -66,9 +100,9 @@
     }
     element.dataset.translate = 'pending';
     try {
-      const chinese = await request(text);
+      const chinese = await request(text, style);
       if (!enabled) return;
-      element.textContent = chinese;
+      element.replaceChildren(...(style === 'summary' ? summaryOf(chinese, nodes) : [chinese]));
       element.dataset.translate = 'done';
     } catch (error) {
       if (!enabled) return;
@@ -79,7 +113,7 @@
 
   function showOriginal(element) {
     if (!originals.has(element)) return;
-    element.textContent = originals.get(element);
+    element.replaceChildren(...originals.get(element).nodes);
     element.dataset.translate = '';
     element.removeAttribute('title');
   }
@@ -103,8 +137,12 @@
 
   function addText(element) {
     if (!originals.has(element)) {
-      if (!ENGLISH_PROSE.test(element.textContent)) return;
-      originals.set(element, element.textContent);
+      const nodes = [...element.childNodes];
+      const original = element.traceStep
+        ? { text: stepText(element.traceStep), style: 'summary', nodes }
+        : { text: ENGLISH_PROSE.test(element.textContent) && element.textContent, style: 'translation', nodes };
+      if (!original.text) return;
+      originals.set(element, original);
     }
     viewport.observe(element);
   }

@@ -175,7 +175,7 @@ class FaTranslateTest(unittest.TestCase):
         self.addCleanup(cli_path.stop)
 
     def reply(self, translation=None, **fields):
-        output = {"is_error": False, "structured_output": {"translation": translation}, **fields}
+        output = {"is_error": False, "structured_output": {"chinese": translation}, **fields}
         finished = mock.Mock(stdout=json.dumps(output), stderr="")
         return mock.patch.object(translate.subprocess, "run", return_value=finished)
 
@@ -199,6 +199,12 @@ class FaTranslateTest(unittest.TestCase):
             self.assertEqual(translate.translate(self.directory, "Unfinished proof."), "证明没有完成。")
         self.assertEqual([call.args[0] for call in engine.call_args_list],
                          [translate.FAST_MODEL, translate.THOROUGH_MODEL])
+
+    def test_a_step_summary_and_a_translation_of_the_same_text_are_kept_apart(self):
+        with mock.patch.object(translate, "ask_claude", side_effect=["译文", "说明"]):
+            self.assertEqual(translate.translate(self.directory, "Run it."), "译文")
+            self.assertEqual(translate.translate(self.directory, "Run it.", "summary"), "说明")
+        self.assertEqual(translate.translate(self.directory, "Run it."), "译文")
 
     def test_an_engine_error_is_reported_and_not_saved(self):
         with self.reply(is_error=True, structured_output=None, result="Not logged in"), self.assertRaisesRegex(ValueError, "Not logged in"):
