@@ -1004,14 +1004,15 @@ function detail(r) {
         (f.citations || []).map((c) => div('terminal', (c.artifact || c.step || '') + ' ' + c.quote)),
         f.counterfactual && h('p', '', f.counterfactual),
       ),
-      f.peers?.length > 0 &&
-        div(
-          'flex wrap',
-          small('归因时对照了'),
-          f.peers.map((p) =>
-            link(traceUrl(p), names[agents.indexOf(p.agent)] + (p.status === 'pass' ? ' · 通过' : ' · 未通过')),
-          ),
-        ),
+      f.peers?.length > 0
+        ? div(
+            'flex wrap',
+            small('归因时对照了'),
+            f.peers.map((p) =>
+              link(traceUrl(p), names[agents.indexOf(p.agent)] + (p.status === 'pass' ? ' · 通过' : ' · 未通过')),
+            ),
+          )
+        : '',
       link('/#/fa/' + encodeURIComponent(r.analysis), '查看分析记录', icon('arrow')),
     );
   }
