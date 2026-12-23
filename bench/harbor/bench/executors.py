@@ -54,6 +54,7 @@ from urllib.parse import urlsplit
 
 from bench.harbor import live_concurrency
 from bench.harbor.bench import task_files
+from bench.harbor.task_overlays import TASK_OVERLAYS
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:_-]{0,252}$")
@@ -196,7 +197,8 @@ def gateway_route(text: str) -> Optional[Dict[str, str]]:
     return route
 
 
-def gateway_overlay(overlay: Optional[Dict], route: Dict[str, str], services: Collection[str]) -> Dict:
+def gateway_overlay(overlay: Optional[Dict], route: Dict[str, str], services: Collection[str],
+                    network_service: str = "main") -> Dict:
     from bench.harbor.profiling import GATEWAY_CA, TRUST_BUNDLE
     overlay = json.loads(json.dumps(overlay or {}))
     main = overlay.setdefault("services", {}).setdefault("main", {})
@@ -207,8 +209,9 @@ def gateway_overlay(overlay: Optional[Dict], route: Dict[str, str], services: Co
                            **{name: direct for name in ("NO_PROXY", "no_proxy")},
                            "HF_HUB_DISABLE_XET": "1",
                            **{name: TRUST_BUNDLE for name in GATEWAY_CA_ENV}}
-    main["networks"] = ["default", GATEWAY_NAME]
-    main["dns"] = [route["address"]]
+    networked = overlay["services"].setdefault(network_service, {})
+    networked["networks"] = ["default", GATEWAY_NAME]
+    networked["dns"] = [route["address"]]
     main["configs"] = list(main.get("configs") or []) + [
         {"source": "metacodes_gateway_ca", "target": GATEWAY_CA},
         {"source": "metacodes_gateway_bundle", "target": TRUST_BUNDLE}]
@@ -352,6 +355,7 @@ class SshExecutor:
     gateway_siblings: Tuple[str, ...] = ()
     gateway_docker: bool = False
     gateway_cache_gb: Optional[int] = None
+    gateway_overseas_daily_gb: Optional[int] = None
     gateway_forward_port: Optional[int] = None
     gateway_forward_names: Tuple[str, ...] = ()
     gateway_forward_allow: Tuple[str, ...] = ()
@@ -411,6 +415,7 @@ class SshExecutor:
         peers = {key: value for key, value in (("serve_port", self.gateway_serve_port), ("parent", self.gateway_parent),
                                                ("siblings", list(self.gateway_siblings) or None),
                                                ("docker", self.gateway_docker), ("cache_gb", self.gateway_cache_gb),
+                                               ("overseas_daily_gb", self.gateway_overseas_daily_gb),
                                                ("forward", self.gateway_forward_port and {
                                                    "port": self.gateway_forward_port,
                                                    "names": list(self.gateway_forward_names),
@@ -622,7 +627,7 @@ def network_fields(name: str, entry: Dict) -> Dict:
 
 
 GATEWAY_HELP = ('gateway 只能是布尔值，或 {"serve_port": 端口, "parent": "执行机器名", "siblings": ["执行机器名", ...], '
-                '"docker": 布尔值, "cache_gb": 整数, "forward": {"port": 端口, "names": ["公网地址或域名", ...], '
+                '"docker": 布尔值, "cache_gb": 整数, "overseas_daily_gb": 整数, "forward": {"port": 端口, "names": ["公网地址或域名", ...], '
                 '"allow": ["IP:端口", ...]}}')
 FORWARD_NAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+")
 FORWARD_HELP = ('gateway.forward 必须是 {"port": 1–65535, "names": ["沙箱连网关用的 IP 或域名", ...], '
@@ -633,13 +638,16 @@ def gateway_fields(name: str, gateway) -> Dict:
     if isinstance(gateway, bool):
         return {"gateway": gateway}
     if not isinstance(gateway, dict) or not gateway or \
-            set(gateway) - {"serve_port", "parent", "siblings", "docker", "cache_gb", "forward"}:
+            set(gateway) - {"serve_port", "parent", "siblings", "docker", "cache_gb", "overseas_daily_gb", "forward"}:
         raise ValueError(f"{name}: {GATEWAY_HELP}")
     docker, cache_gb = gateway.get("docker", False), gateway.get("cache_gb")
     if not isinstance(docker, bool):
         raise ValueError(f"{name}: gateway.docker 必须是布尔值")
     if cache_gb is not None and (type(cache_gb) is not int or not 1 <= cache_gb <= 100000):
         raise ValueError(f"{name}: gateway.cache_gb 必须是 1–100000 的整数（GB）")
+    daily_gb = gateway.get("overseas_daily_gb")
+    if daily_gb is not None and (type(daily_gb) is not int or not 1 <= daily_gb <= 100000):
+        raise ValueError(f"{name}: gateway.overseas_daily_gb 必须是 1–100000 的整数（GB）")
     port, parent, siblings = gateway.get("serve_port"), gateway.get("parent"), gateway.get("siblings", [])
     if port is not None and (type(port) is not int or not 1 <= port <= 65535):
         raise ValueError(f"{name}: gateway.serve_port 必须是 1–65535")
@@ -650,6 +658,7 @@ def gateway_fields(name: str, gateway) -> Dict:
         raise ValueError(f"{name}: gateway.siblings 必须是其他执行机器名称的列表（不含自己和 parent，不重复）")
     return {"gateway": True, "gateway_serve_port": port, "gateway_parent": parent,
             "gateway_siblings": tuple(siblings), "gateway_docker": docker, "gateway_cache_gb": cache_gb,
+            "gateway_overseas_daily_gb": daily_gb,
             **forward_fields(name, gateway.get("forward"), port)}
 
 
@@ -1609,6 +1618,7 @@ class RemoteRun:
         self.bundle = None
         self.dataset = None
         self.overlay = None
+        self.task_overlays: Dict[str, Dict] = {}
         self.gateway = None
         self.process = None
         self.stdin_lock = threading.Lock()
@@ -1680,21 +1690,37 @@ class RemoteRun:
             local = Path(self.spec["local_dataset"])
         if local is not None:
             self.dataset = ship_dataset(self.executor, local, log=self.log, runner=self.runner, popen=self.popen)
-        self.overlay = with_teamwork(self.mirror_overlay(local), self.spec.get("features") or [], self.executor)
+        features = self.spec.get("features") or []
+        overlay, task_overlays = self.mirror_overlays(local)
+        self.overlay = with_teamwork(overlay, features, self.executor)
+        self.task_overlays = {task: with_teamwork(value, features, self.executor) or {}
+                              for task, value in task_overlays.items()}
 
-    def mirror_overlay(self, local: Optional[Path]) -> Optional[Dict]:
-        """This run's compose overlay: without the settings the dataset's
-        tasks make themselves; behind the cache gateway when it answers;
-        otherwise without apt when the executor's apt cache does not answer,
-        and through the download cache when it answers."""
+    def mirror_overlays(self, local: Optional[Path]) -> Tuple[Optional[Dict], Dict[str, Optional[Dict]]]:
+        """This run's compose overlay and the overlays of the tasks that need
+        their own: without the settings the dataset's tasks make themselves;
+        behind the cache gateway when it answers and the task's networking
+        leaves room for it; otherwise through the apt and download caches
+        that answer."""
         mirrors = dict(self.executor.container_mirrors)
         left_out = task_owned_settings(local, mirrors) if mirrors and local is not None else []
         if left_out:
             self.log("任务自己设置了 " + "、".join(left_out) + "，本次运行不注入这些镜像设置")
-        self.gateway = self.gateway_route(local)
-        if self.gateway is not None:
-            overlay = self.executor.compose_overlay(left_out + [APT_PROXY_SETTING])
-            return gateway_overlay(overlay, self.gateway, self.gateway_services(local))
+        joined = self.gateway_joins(local)
+        self.gateway = self.gateway_route(joined)
+        if self.gateway is None:
+            return self.direct_overlay(mirrors, left_out), {}
+        base = self.executor.compose_overlay(left_out + [APT_PROXY_SETTING])
+        services = self.gateway_services(local)
+        by_service = {service: gateway_overlay(base, self.gateway, services, service)
+                      for service in {task_files.MAIN_SERVICE, *filter(None, joined.values())}}
+        if None in joined.values():
+            by_service[None] = self.direct_overlay(mirrors, left_out)
+        return by_service[task_files.MAIN_SERVICE], {task: by_service[service] for task, service in joined.items()
+                                                     if service != task_files.MAIN_SERVICE}
+
+    def direct_overlay(self, mirrors: Dict[str, str], left_out: List[str]) -> Optional[Dict]:
+        left_out = list(left_out)
         if "apt" in mirrors and APT_PROXY_SETTING not in left_out:
             try:
                 answered = _run_ssh_with_retry(self.runner, shell_argv(self.executor, apt_cache_probe(self.executor, 3)),
@@ -1707,18 +1733,25 @@ class RemoteRun:
                 left_out.append(APT_PROXY_SETTING)
         return self.executor.compose_overlay(left_out, cached=self.download_cache_kinds())
 
-    def gateway_route(self, local: Optional[Path]) -> Optional[Dict[str, str]]:
+    def gateway_joins(self, local: Optional[Path]) -> Dict[str, Optional[str]]:
+        """Per selected task, the compose service the gateway network is
+        attached to; None for a task that stays off the gateway."""
         if not self.executor.gateway:
-            return None
-        setup = f"运行 metacodes-bench setup --executor {self.executor.name} "
+            return {}
         if local is None:
             self.log("缓存网关：本次运行的数据集不在工作台，无法确认任务的网络设置；任务容器直接出网")
+            return {}
+        joined = {task.name: task_files.references(task_files.sources(task)).gateway_service
+                  for task in self.selected_tasks(local)}
+        direct = [task for task, service in joined.items() if service is None]
+        if direct:
+            self.log(f"缓存网关：{len(direct)} 个任务自己限制了网络（如 {direct[0]}），只有这些任务不经网关")
+        return joined
+
+    def gateway_route(self, joined: Dict[str, Optional[str]]) -> Optional[Dict[str, str]]:
+        if not any(joined.values()):
             return None
-        owned = [task.name for task in self.selected_tasks(local)
-                 if task_files.references(task_files.sources(task)).own_networking]
-        if owned:
-            self.log(f"缓存网关：{len(owned)} 个任务自己设置了网络（如 {owned[0]}），本次运行不经网关，任务容器直接出网")
-            return None
+        setup = f"运行 metacodes-bench setup --executor {self.executor.name} "
         try:
             done = _run_ssh_with_retry(self.runner, shell_argv(self.executor, gateway_probe(self.executor, 3)),
                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
@@ -1873,6 +1906,11 @@ class RemoteRun:
             if self.overlay:
                 (root / COMPOSE_OVERLAY).write_text(json.dumps(self.overlay), encoding="utf-8")
                 names.append(COMPOSE_OVERLAY)
+                (root / TASK_OVERLAYS).mkdir()
+                for task, overlay in self.task_overlays.items():
+                    name = f"{TASK_OVERLAYS}/{task}.json"
+                    (root / name).write_text(json.dumps(overlay), encoding="utf-8")
+                    names.append(name)
             ship(self.executor, root, names, run_dir, log=self.log, runner=self.runner, popen=self.popen, force=True)
         return run_dir + "/spec.json"
 

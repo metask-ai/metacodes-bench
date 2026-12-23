@@ -33,13 +33,30 @@ class EgressGuardTest(unittest.TestCase):
         manager = FakeManager(self.tmp.name, [{"name": "a", "status": "running", "executor": "relay"},
                                               {"name": "b", "status": "finished", "executor": "idle"}])
         self.guard = egress_guard.EgressGuard(manager, self.paused.append)
-        patcher = patch.object(egress_guard, "reachable", self.reachable)
+        patcher = patch.object(egress_guard, "probe", self.probe)
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def reachable(self, executor, manager, runner=None):
+    def probe(self, executor, manager, runner=None):
         self.probed.append(executor.name)
-        return self.answers.pop(0)
+        answer = self.answers.pop(0)
+        return {"targets": {"source.pypi": {"ok": answer}}} if isinstance(answer, bool) else answer
+
+    def test_reaching_the_daily_overseas_limit_pauses_once_a_day(self):
+        config = json.loads(self.guard.manager.config_path.read_text())
+        config["executors"][0]["gateway"] = {"overseas_daily_gb": 10}
+        self.guard.manager.config_path.write_text(json.dumps(config))
+
+        def used(size):
+            today = egress_guard.monitor.dt.datetime.now(egress_guard.monitor.QUOTA_TIMEZONE).date().isoformat()
+            return {"targets": {"source.pypi": {"ok": True}},
+                    "caches": {"gateway": {"overseas_days": {"2026-01-01": 10 ** 12, today: size}}}}
+        self.answers = [used(9 * 10 ** 9), used(10 * 10 ** 9), used(11 * 10 ** 9)]
+        self.assertIsNone(self.guard.check())
+        reason = self.guard.check()
+        self.assertIn("relay 的境外流量到了每日上限（今天 10.0 GB / 每日上限 10 GB", reason)
+        self.assertIsNone(self.guard.check())
+        self.assertEqual(self.paused, [reason])
 
     def test_two_checks_without_internet_pause_the_queue(self):
         self.answers = [False, None, True, False, False]
@@ -53,19 +70,10 @@ class EgressGuardTest(unittest.TestCase):
         self.assertEqual(set(self.probed), {"relay"})
 
     def test_a_probe_reads_reachable_when_any_origin_answers(self):
-        manager = FakeManager(self.tmp.name, [])
-        (executor, _), _ = egress_guard.executors.configured(egress_guard.settings(manager.config_path))
         answers = {key: {"ok": False} for key in egress_guard.TARGETS}
-        with patch.object(egress_guard.monitor, "run_probe", return_value=({"targets": answers}, None)):
-            self.assertFalse(REACHABLE(executor, manager))
+        self.assertFalse(egress_guard.reachable({"targets": answers}))
         answers["source.pypi"] = {"ok": True}
-        with patch.object(egress_guard.monitor, "run_probe", return_value=({"targets": answers}, None)):
-            self.assertTrue(REACHABLE(executor, manager))
-        with patch.object(egress_guard.monitor, "run_probe", return_value=(None, "连接执行机器失败")):
-            self.assertIsNone(REACHABLE(executor, manager))
-
-
-REACHABLE = egress_guard.reachable
+        self.assertTrue(egress_guard.reachable({"targets": answers}))
 
 
 if __name__ == "__main__":

@@ -187,7 +187,10 @@ def gateway_stats(value):
     parent_domains = peers.get("parent_domains")
     local = peers.get("local_caches")
     forward = peers.get("forward") if isinstance(peers.get("forward"), dict) else {}
+    days = value.get("overseas_days")
     return {"started_at": value.get("started_at") if isinstance(value.get("started_at"), str) else None,
+            "overseas_days": {str(day): whole(size) or 0 for day, size in sorted(days.items())}
+            if isinstance(days, dict) else None,
             "cached_domains": [str(d) for d in cached] if isinstance(cached, list) else [],
             "domains": domains, "totals": totals,
             "peers": {"spec": peers.get("spec") if isinstance(peers.get("spec"), dict) else None,

@@ -749,6 +749,7 @@ class CapabilitiesAndCompactionTest(unittest.TestCase):
                 "harbor.agents.installed.base", "harbor.agents.installed.claude_code",
                 "harbor.agents.installed.codex", "harbor.agents.installed.pi",
                 "harbor.environments", "harbor.environments.base",
+                "harbor.environments.docker", "harbor.environments.docker.docker",
                 "harbor.models", "harbor.models.agent", "harbor.models.agent.context",
                 "harbor.models.trajectories", "harbor.trial", "harbor.trial.queue",
             )
@@ -784,6 +785,8 @@ class CapabilitiesAndCompactionTest(unittest.TestCase):
             modules["harbor.environments.base"].BaseEnvironment = object
             modules["harbor.models.agent.context"].AgentContext = object
             modules["harbor.trial.queue"].TrialQueue = type("TrialQueue", (), {})
+            modules["harbor.environments.docker.docker"].DockerEnvironment = type(
+                "DockerEnvironment", (), {"_normalize_extra_docker_compose_paths": staticmethod(list)})
             for name in ("Agent", "FinalMetrics", "Observation", "ObservationResult", "Step", "ToolCall", "Trajectory"):
                 setattr(modules["harbor.models.trajectories"], name, type(name, (), {}))
             saved = {k: sys.modules.pop(k, None) for k in ("bench.harbor.metacodes_agent", "bench.harbor.harnesses")}

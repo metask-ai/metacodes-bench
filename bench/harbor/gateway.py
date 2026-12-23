@@ -25,7 +25,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
 PROXY_PORT = 3128
@@ -63,6 +63,10 @@ CERTGEN = "/usr/lib/squid/security_file_certgen"
 COUNTERS = ("requests", "hits", "misses", "tunnels", "errors", "bytes_cached", "bytes_fetched",
             "from_siblings", "from_parent", "from_local_caches", "for_peers", "for_sandboxes")
 APT_HOSTS = ("deb.debian.org", "security.debian.org", ".archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com")
+QUOTA_TIMEZONE = dt.timezone(dt.timedelta(hours=8))
+OVERSEAS_DAYS_KEPT = 62
+DOMESTIC_SUFFIXES = (".cn", ".aliyun.com", ".aliyuncs.com", ".npmmirror.com", ".huaweicloud.com", ".tencentyun.com",
+                     ".myqcloud.com", ".daocloud.io", ".modelscope.cn", ".metask-ai.com")
 ROUTES_TTL = 30.0
 HIT_CODES = ("TCP_REFRESH_UNMODIFIED",)
 CACHED_DOMAINS = (
@@ -138,6 +142,7 @@ refresh_pattern -i ^https?://[^/]+/v2/.+/blobs/sha256:[0-9a-f]{{64}}$ 129600 100
 refresh_pattern -i ^https?://[^/]+/.*/@v/[^/]+\\.(info|mod|zip)$ 129600 100% 525600 override-expire override-lastmod ignore-reload ignore-no-store ignore-private
 refresh_pattern -i ^https?://[^/]+/.*/by-hash/ 129600 100% 525600 override-expire override-lastmod ignore-reload ignore-no-store ignore-private
 refresh_pattern ^https://downloads\\.claude\\.ai/claude-code-releases/[0-9]+\\.[0-9]+\\.[0-9]+[^/]*/ 129600 100% 525600 override-expire override-lastmod ignore-reload ignore-no-store ignore-private
+refresh_pattern ^https://codeload\\.github\\.com/[^/]+/[^/]+/(legacy\\.)?(zip|tar\\.gz)/[0-9a-f]{{40}}$ 129600 100% 525600 override-expire override-lastmod ignore-reload ignore-no-store ignore-private
 refresh_pattern -i \\.metacodes-store-id$ 129600 100% 525600 override-expire override-lastmod ignore-reload ignore-no-store ignore-private
 refresh_pattern -i /(Packages|Sources|Release|InRelease|Translation-[^/]*)(\\.(gz|bz2|xz|lzma))?$ 0 0% 0 refresh-ims
 refresh_pattern . 0 20% 4320
@@ -283,8 +288,9 @@ def tree_size(path: Path) -> int:
 
 class GitMirrors:
     def __init__(self, root: Path, origin: str = GIT_ORIGIN, budget: int = GIT_MIRRORS_BUDGET, clock=time.time,
-                 run=run_git):
+                 run=run_git, fetched: Callable[[int], None] = lambda size: None):
         self.root = root
+        self.fetched = fetched
         self.origin = origin.rstrip("/")
         self.budget = budget
         self.clock = clock
@@ -317,6 +323,7 @@ class GitMirrors:
             self.evict()
             incoming.parent.mkdir(parents=True, exist_ok=True)
             self.run(["clone", "--bare", "--quiet", f"{self.origin}/{repo}.git", str(incoming)], GIT_CLONE_TIMEOUT)
+            self.fetched(tree_size(incoming))
             for name, value in (("remote.origin.fetch", "+refs/heads/*:refs/heads/*"),
                                 ("remote.origin.fetch", "+refs/tags/*:refs/tags/*"),
                                 ("uploadpack.allowFilter", "true"), ("uploadpack.allowAnySHA1InWant", "true")):
@@ -335,7 +342,9 @@ class GitMirrors:
             return
         path = self.path(repo)
         try:
+            before = tree_size(path)
             self.run(["--git-dir", str(path), "fetch", "--prune", "--quiet", "origin"], GIT_FETCH_TIMEOUT)
+            self.fetched(max(0, tree_size(path) - before))
         except (OSError, subprocess.SubprocessError):
             pass
         finally:
@@ -480,21 +489,24 @@ class GitMirrorHandler(BaseHTTPRequestHandler):
             self.stream(502, [], io.BytesIO())
             return
         with response:
-            self.stream(response.status, [(name, response.headers[name]) for name in GIT_RELAYED_HEADERS
-                                          if response.headers.get(name)], response)
+            relayed = self.stream(response.status, [(name, response.headers[name]) for name in GIT_RELAYED_HEADERS
+                                                    if response.headers.get(name)], response)
+        self.server.mirrors.fetched(relayed)
 
-    def stream(self, status: int, headers: List[Tuple[str, str]], source) -> None:
+    def stream(self, status: int, headers: List[Tuple[str, str]], source) -> int:
         self.send_response(status)
         for name, value in headers:
             self.send_header(name, value)
         self.send_header("Connection", "close")
         self.close_connection = True
         self.end_headers()
+        sent = 0
         while True:
             chunk = source.read(CHUNK)
             if not chunk:
-                break
+                return sent
             self.wfile.write(chunk)
+            sent += len(chunk)
 
 
 def serve_local_peer(state: Path, handler, port: int, **attributes) -> ThreadingHTTPServer:
@@ -917,6 +929,16 @@ def source(hierarchy: str, server: str = "", local_hosts: Iterable[str] = ()) ->
     return None
 
 
+def is_overseas(domain: str) -> bool:
+    if is_address(domain.strip("[]")):
+        return ipaddress.ip_address(domain.strip("[]")).is_global
+    return "." in domain and not ("." + domain).endswith(DOMESTIC_SUFFIXES)
+
+
+def quota_day(stamp: float) -> str:
+    return dt.datetime.fromtimestamp(stamp, QUOTA_TIMEZONE).date().isoformat()
+
+
 class Stats:
     def __init__(self, path: Path, peer_ports: Iterable[int] = (), local_hosts: Iterable[str] = (),
                  sandbox_ports: Iterable[int] = ()):
@@ -927,23 +949,38 @@ class Stats:
         self.lock = threading.Lock()
         self.started_at = now_iso()
         self.dirty = False
-        self.domains = self.load()
+        self.domains, self.overseas_days = self.load()
 
-    def load(self) -> Dict[str, Dict[str, int]]:
+    def load(self) -> Tuple[Dict[str, Dict[str, int]], Dict[str, int]]:
         try:
-            saved = json.loads(self.path.read_text(encoding="utf-8"))["domains"]
-        except (OSError, ValueError, KeyError, TypeError):
-            return {}
-        if not isinstance(saved, dict):
-            return {}
-        return {str(domain): {name: int(row.get(name) or 0) for name in COUNTERS}
-                for domain, row in saved.items() if isinstance(row, dict)}
+            saved = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}, {}
+        domains = saved.get("domains") if isinstance(saved, dict) else None
+        days = saved.get("overseas_days") if isinstance(saved, dict) else None
+        return ({str(domain): {name: int(row.get(name) or 0) for name in COUNTERS}
+                 for domain, row in domains.items() if isinstance(row, dict)} if isinstance(domains, dict) else {},
+                {str(day): int(size) for day, size in days.items()} if isinstance(days, dict) else {})
+
+    def fetched(self, domain: str, size: int, stamp: Optional[float] = None) -> None:
+        with self.lock:
+            self.add_fetched(domain, size, time.time() if stamp is None else stamp)
+
+    def add_fetched(self, domain: str, size: int, stamp: float) -> None:
+        self.domains.setdefault(domain, {name: 0 for name in COUNTERS})["bytes_fetched"] += size
+        if is_overseas(domain):
+            day = quota_day(stamp)
+            self.overseas_days[day] = self.overseas_days.get(day, 0) + size
+            for old in sorted(self.overseas_days)[:-OVERSEAS_DAYS_KEPT]:
+                del self.overseas_days[old]
+        self.dirty = True
 
     def record(self, line: str) -> None:
         fields = line.split()
         if len(fields) < 6:
             return
-        _stamp, method, domain, status, _code, size = fields[:6]
+        stamp, method, domain, status, _code, size = fields[:6]
+        domain = domain.lower()
         hierarchy, port, server = (fields[6:9] + ["", "", ""])[:3]
         kind = outcome(status.partition("/")[0], method)
         if kind is None:
@@ -951,7 +988,7 @@ class Stats:
         sent = int(size) if size.isdigit() else 0
         origin = source(hierarchy, server, self.local_hosts) if kind == "misses" else None
         with self.lock:
-            row = self.domains.setdefault(domain.lower(), {name: 0 for name in COUNTERS})
+            row = self.domains.setdefault(domain, {name: 0 for name in COUNTERS})
             row["requests"] += 1
             row[kind] += 1
             if origin:
@@ -960,16 +997,19 @@ class Stats:
                 row["for_peers"] += 1
             if port in self.sandbox_ports:
                 row["for_sandboxes"] += 1
-            if kind == "hits":
+            if kind == "hits" or origin == "from_local_caches":
                 row["bytes_cached"] += sent
-            elif kind == "misses":
+            elif origin:
                 row["bytes_fetched"] += sent
+            elif kind in ("misses", "tunnels"):
+                self.add_fetched(domain, sent, float(stamp) if stamp.isdigit() else time.time())
             self.dirty = True
 
     def snapshot(self) -> Dict:
         with self.lock:
             return {"schema_version": 1, "started_at": self.started_at,
-                    "domains": {domain: dict(row) for domain, row in sorted(self.domains.items())}}
+                    "domains": {domain: dict(row) for domain, row in sorted(self.domains.items())},
+                    "overseas_days": dict(sorted(self.overseas_days.items()))}
 
     def save(self) -> None:
         with self.lock:
@@ -1322,7 +1362,8 @@ def run(args) -> int:
     conf = prepare(state, Path(args.conf_dir), domains, args.cache_mb, args.port, args.log_port,
                    serve_peers=args.serve_peers, parent=args.parent[1] if args.parent else None, siblings=siblings,
                    download_hosts=download_hosts, apt_cache=args.apt_cache, forward=bool(args.forward_port))
-    serve_local_peer(state, GitMirrorHandler, GIT_MIRROR_PORT, mirrors=GitMirrors(state / GIT_MIRRORS))
+    serve_local_peer(state, GitMirrorHandler, GIT_MIRROR_PORT, mirrors=GitMirrors(
+        state / GIT_MIRRORS, fetched=lambda size: stats.fetched("github.com", size)))
     if download_hosts:
         serve_local_peer(state, DownloadCacheHandler, DOWNLOAD_PEER_PORT, routes=DownloadRoutes(args.download_cache))
     if args.forward_port:
