@@ -662,6 +662,27 @@ def classify(result: Optional[Dict[str, Any]], stop_reason: Optional[str]) -> Tu
 # ------------------------------------------------------------------ trials
 
 
+def run_end(row: Dict[str, Any]) -> Optional[str]:
+    """What ended the agent's run: a limit that cut it off, its own final reply, or neither recorded."""
+
+    if row["status"] == "running":
+        return None
+    cause = agent_limit_cause(row.get("exception"), None, row.get("stop_reason")) or row.get("cause") or ""
+    if cause.startswith("limit: "):
+        return cause.split(": ", 1)[1]
+    if row["status"] == "timeout" or row.get("exception") in AGENT_TIMEOUT_EXCEPTIONS:
+        return "timeout"
+    if row.get("stop_reason") == "teamwork_budget_exhausted":
+        return "budget"
+    if row.get("exception"):
+        return "other"
+    if row.get("empty_final"):
+        return "empty_reply"
+    if row.get("stop_reason") == "end_turn":
+        return "completed"
+    return "other" if row.get("stop_reason") else "unrecorded"
+
+
 def teamwork_stop_reason(trial_dir: Path) -> Optional[str]:
     """`teamwork_<state>` of a teamwork trial's saved run status, or None."""
 

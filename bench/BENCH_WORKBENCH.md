@@ -1953,6 +1953,14 @@ Select a trace to inspect evidence or adjust one of the 53 AutoFA codes.
 Manual decisions in `bench/fa/reviews.json` take precedence and can be undone.
 A missing diagnosis or invalid trace without agent activity may need review.
 
+The reviewer also reads how the run ended, which the trace does not show:
+whether a turn, time, token or cost limit cut it off, the turns and time it used,
+and the same for each peer. It must read this before it submits and state it in
+the rationale. The trace details show the ending as **结束方式**, taken from the
+Bench record rather than the diagnosis. AutoFA skips any trial with an exception,
+so the exported copy of a scored one, such as a timeout, drops the exception;
+the analysis keeps it in `runs.json`.
+
 **翻译成中文**, in the dialogs here and in the header of the analysis, trace and
 trace comparison pages, translates English diagnoses and replaces each trace
 step with a short Chinese account of what it did and what came of it, the
