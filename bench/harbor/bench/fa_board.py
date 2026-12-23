@@ -18,6 +18,8 @@ BASELINE = "metacodes"
 HARNESSES = {"claude": "Claude Code", "codex": "Codex"}
 LOGIN_COMMANDS = {"claude": "claude auth login", "codex": "codex login"}
 ENGINE_CHECK_TIMEOUT_S = 30
+UNCODED = ("review", "env")
+AWAITING_HUMAN = ("autofa", "claude", "rule", "missing")
 PROVIDER_OUTAGES = {
     "provider:rate_limit",
     "provider:overloaded",
@@ -43,6 +45,22 @@ def read(path):
         return json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, OSError):
         return {}
+
+
+def revision_path(fa_root, job, trial):
+    return fa_root / "revisions" / job / f"{trial}.json"
+
+
+def apply_revision(row, revision):
+    row["revision"] = revision.get("id")
+    if revision:
+        row["original"] = row.get("finding")
+        row["finding"] = revision["finding"]
+
+
+def decided_code(review, revision):
+    decision = review if isinstance(review, dict) else {"code": review, "revision": None}
+    return decision["code"] if decision["revision"] == revision else None
 
 
 def selection(records):
@@ -152,18 +170,23 @@ def grade_tasks(trials):
     return grades, incomplete
 
 
+def finding_code(finding, taxonomy):
+    return finding.get("code") if finding.get("code") in taxonomy else "review"
+
+
 def classify_row(row, taxonomy, override):
     status = row["status"]
     if status in ("pass", "running"):
         return status, "bench"
-    if override in taxonomy or override == "review":
+    if override in taxonomy or override in UNCODED:
         return override, "manual"
+    if row["revision"]:
+        return finding_code(row["finding"], taxonomy), "claude"
     rule = environment(row)
     if rule:
         return rule, "rule"
     if "finding" in row:
-        code = row["finding"].get("code")
-        return (code if code in taxonomy else "review"), "autofa"
+        return finding_code(row["finding"], taxonomy), "autofa"
     if status == "invalid" and not row.get("turns") and not row.get("tool_calls"):
         return "review", "missing"
     return "wait", "pending"
@@ -233,6 +256,7 @@ class Board:
     def __init__(self, workbench):
         self.wb = workbench
         self.lock = threading.Lock()
+        self.session_lock = threading.Lock()
         self.process = None
 
     @property
@@ -354,8 +378,10 @@ class Board:
         taxonomy = load_fa_taxonomy()
         overrides = read(self.root / "reviews.json") if self.root else {}
         for r in trials:
-            override = overrides.get(r["job"], {}).get(r["trial"])
+            apply_revision(r, read(revision_path(self.root, r["job"], r["trial"])) if self.root else {})
+            override = decided_code(overrides.get(r["job"], {}).get(r["trial"]), r["revision"])
             r["code"], r["source"] = classify_row(r, taxonomy, override)
+            r["needs_review"] = r["source"] in AWAITING_HUMAN
             category = taxonomy.get(r["code"], {}).get("category", r["code"])
             r["scannable"] = (
                 category not in ("env", "running")
@@ -413,11 +439,14 @@ class Board:
         job, trial, code = (payload.get(k) for k in ("job", "trial", "code"))
         if not self.wb.can_launch or not ingest.safe_name(job) or not ingest.safe_name(trial):
             raise ValueError("无效的作业或 Trace")
-        if "code" not in payload or code not in (None, "review", *load_fa_taxonomy()):
+        if "code" not in payload or code not in (None, *UNCODED, *load_fa_taxonomy()):
             raise ValueError("未知的 AutoFA 分类")
         detail = self.wb.trial(job, trial)
         if not detail or detail["row"]["status"] in ("pass", "running"):
             raise ValueError("只能复核已结束的失败记录")
+        revision = read(revision_path(self.root, job, trial)).get("id")
+        if payload.get("revision") != revision:
+            raise ValueError("Claude Code 已更新这条归因，请刷新后重新复核")
         with self.lock:
             path = self.root / "reviews.json"
             reviews = read(path)
@@ -425,7 +454,7 @@ class Board:
             if code is None:
                 items.pop(trial, None)
             else:
-                items[trial] = code
+                items[trial] = {"code": code, "revision": revision}
             atomic_json(path, reviews)
         return {"ok": True}
 
@@ -434,6 +463,23 @@ class Board:
 
         return {"translation": translate(self.root / "translations", payload.get("text"),
                                          payload.get("style", "translation"))}
+
+    def continue_in_claude(self, payload):
+        board = self.matrix(payload.get("suite"), payload.get("model"), payload.get("profiles"))
+        if not board["options"]:
+            raise ValueError("评测数据已变化，请刷新后重试")
+        if board["blocked"]:
+            raise ValueError(board["blocked"])
+        chosen = (payload.get("job"), payload.get("trial"))
+        row = next((r for r in board["trials"] if (r["job"], r["trial"]) == chosen), None)
+        if row is None or row["status"] in ("pass", "running"):
+            raise ValueError("只能继续分析已结束的失败记录")
+        from bench.harbor.fa.session import prepare
+
+        references = reference_traces(board["trials"])[row["task"]]
+        peers = [peer for agent, peer in references.items() if agent != row["agent"]]
+        with self.session_lock:
+            return {"command": prepare(self.wb.manager.config_path.absolute(), row, peers)}
 
     def start(self, payload):
         if not self.wb.can_launch:

@@ -1949,9 +1949,25 @@ Differences pair attempts by task and attempt number. Missing, invalid and
 running attempts and environment failures do not count as wins or losses.
 
 The workbench checks explicit environment and provider outage causes locally.
-Select a trace to inspect evidence or adjust one of the 53 AutoFA codes.
-Manual decisions in `bench/fa/reviews.json` take precedence and can be undone.
-A missing diagnosis or invalid trace without agent activity may need review.
+Select a trace to inspect evidence and its classification (one of the 53 AutoFA
+codes). Every classification waits for a person: whether it came from AutoFA, a
+local rule or Claude Code, it is **待人工确认** until somebody confirms it or picks
+another code in the trace details. **待人工确认 N** in the page heading lists what
+is left, and **确认，看下一条** steps through it. Decisions are kept in
+`bench/fa/reviews.json`, take precedence and can be undone.
+
+**在 Claude Code 中继续**, in the same dialog, continues the diagnosis of one failed
+trace. The workbench exports the trace and its peers to
+`bench/fa/sessions/<job>/<trial>/`, with the current diagnosis as `finding.json`,
+and gives a command to paste into a terminal on the workbench machine. It opens
+the user's own Claude Code sign-in there; the same command later resumes that
+conversation. The session does not resume AutoFA's own reviewer: it starts from
+the recorded diagnosis and evidence, whichever engine produced them. When the
+user agrees to a change, the session runs `save.sh`, which checks the code, the
+fields and the step numbers and writes `bench/fa/revisions/<job>/<trial>.json`.
+The page shows the revision in place of the AutoFA diagnosis, which stays
+readable below it and unchanged in **分析记录**. A decision belongs to the
+diagnosis it was made on, so a new revision returns the trace to **待人工确认**.
 
 The reviewer also reads how the run ended, which the trace does not show:
 whether a turn, time, token or cost limit cut it off, the turns and time it used,

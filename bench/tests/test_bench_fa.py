@@ -3,6 +3,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ import yaml
 
 from bench.harbor.bench import data, fa_board, triage
 from bench.harbor.bench.runner import atomic_json
-from bench.harbor.fa import batch, classify, cli, discover, peers, run_record, runner, translate
+from bench.harbor.fa import batch, classify, cli, discover, peers, run_record, runner, session, translate
 from bench.tests.posix_only import POSIX
 
 AUTOFA_RUN = Path(__file__).resolve().parent / "fixtures" / "autofa_run"
@@ -85,6 +86,28 @@ class FaBoardTest(unittest.TestCase):
         self.assertEqual(codes()[2:5], ["wait", "review", "TOOL-MT"])
         self.board.review({**review, "code": None})
         self.assertEqual(codes()[4], "OWN-IF")
+
+    def test_every_classification_waits_for_a_person_and_a_revision_reopens_it(self):
+        def reviewed():
+            row = next(r for r in self.board.matrix()["trials"] if r["agent"] == "pi")
+            return row["code"], row["source"], row["needs_review"]
+
+        self.wb.trial.return_value = {"row": {"status": "fail"}}
+        review = {"job": "pi", "trial": "t__1", "code": "OWN-IF"}
+        self.assertEqual(reviewed(), ("OWN-IF", "autofa", True))
+        self.board.review(review)
+        self.assertEqual(reviewed(), ("OWN-IF", "manual", False))
+        atomic_json(fa_board.revision_path(self.root / "fa", "pi", "t__1"), {"id": "r1", "finding": {"code": "TOOL-MT"}})
+        self.assertEqual(reviewed(), ("TOOL-MT", "claude", True))
+        with self.assertRaisesRegex(ValueError, "已更新"):
+            self.board.review(review)
+        self.board.review({**review, "code": "TOOL-MT", "revision": "r1"})
+        self.assertEqual(reviewed(), ("TOOL-MT", "manual", False))
+
+    def test_a_decision_saved_before_revisions_existed_still_counts(self):
+        atomic_json(self.root / "fa" / "reviews.json", {"pi": {"t__1": "TOOL-MT"}})
+        row = next(r for r in self.board.matrix()["trials"] if r["agent"] == "pi")
+        self.assertEqual((row["code"], row["source"]), ("TOOL-MT", "manual"))
 
     def test_board_shows_the_recorded_limit_that_ended_a_trial(self):
         self.views["pi"]["rows"][0].update(stop_reason="max_turns", phases={"agent": 12302.5})
@@ -168,6 +191,66 @@ class FaBoardTest(unittest.TestCase):
         status = self.board.status()
         self.wb.fa_analysis.assert_called_once_with("now")
         self.assertEqual((status["total"], status["results"]), (2, [{"job": "codex", "trial": "t__1"}]))
+
+
+@unittest.skipUnless(POSIX, "AutoFA 依赖 fcntl")
+class FaSessionTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="bench fa ")
+        self.addCleanup(tmp.cleanup)
+        self.config = Path(tmp.name).resolve() / "workbench.json"
+        self.config.write_text("{}", encoding="utf-8")
+        self.peer = {"agent": "pi", "job": "peer", "trial": "t__9", "status": "pass"}
+        self.row = {"agent": "metacodes", "job": "job", "trial": "t__1", "task": "t", "status": "fail",
+                    "finding": {"code": "OWN-IF", "rationale": "stopped early", "critical_step": 2}}
+        self.directory = self.config.parent / "fa" / "sessions" / "job" / "t__1"
+
+    def prepare(self):
+        def export(store, out, jobs, tasks, trials, replace):
+            for trial in trials:
+                write_trial(out / jobs[0], trial, 0, [{"step_id": i, "source": "agent", "message": f"step {i}"} for i in (1, 2)])
+            return [{"trials": len(trials)}]
+
+        with mock.patch.object(session, "Store"), mock.patch.object(batch.export, "export_jobs", side_effect=export):
+            return session.prepare(self.config, self.row, [self.peer])
+
+    def edit(self, **fields):
+        path = self.directory / "finding.json"
+        atomic_json(path, {**fa_board.read(path), **fields})
+
+    def test_the_command_resumes_the_same_session_and_keeps_the_draft(self):
+        command = self.prepare()
+        launcher = (self.directory / "continue.sh").read_text(encoding="utf-8")
+        self.edit(rationale="改过的分析")
+        self.assertEqual(self.prepare(), command)
+        self.assertEqual((self.directory / "continue.sh").read_text(encoding="utf-8"), launcher)
+        self.assertEqual(fa_board.read(self.directory / "finding.json")["rationale"], "改过的分析")
+        self.assertIn("### STEP 2 · agent", (self.directory / "evidence" / "trace.md").read_text(encoding="utf-8"))
+        self.assertIn("evidence/peer-pi.md", (self.directory / "context.md").read_text(encoding="utf-8"))
+
+    def test_the_session_command_writes_a_revision_the_board_reads(self):
+        self.prepare()
+        self.edit(code="TOOL-MT", rationale="工具缺失")
+        saved = subprocess.run(["./job/t__1/save.sh"], cwd=self.directory.parents[1], capture_output=True, encoding="utf-8",
+                               env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        self.assertEqual((saved.returncode, saved.stderr), (0, ""))
+        path = fa_board.revision_path(self.config.parent / "fa", "job", "t__1")
+        revision = fa_board.read(path)
+        self.assertEqual((revision["finding"]["code"], revision["finding"]["abstained"]), ("TOOL-MT", False))
+        session.save(self.directory)
+        self.assertEqual(fa_board.read(path), revision)
+
+    def test_an_invalid_draft_is_refused(self):
+        self.prepare()
+        valid = fa_board.read(self.directory / "finding.json")
+        for change, reason in (({"code": "NOPE"}, "分类码"), ({"code": None}, "abstention_reason"),
+                               ({"critical_step": 7}, "步骤编号"), ({"rationale": " "}, "rationale"),
+                               ({"citations": [{"step": 9, "artifact": None, "quote": "x"}]}, "不存在的步骤"),
+                               ({"extra": 1}, "恰好包含")):
+            atomic_json(self.directory / "finding.json", {**valid, **change})
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, reason):
+                session.save(self.directory)
+        self.assertFalse((self.config.parent / "fa" / "revisions").exists())
 
 
 class FaTranslateTest(unittest.TestCase):

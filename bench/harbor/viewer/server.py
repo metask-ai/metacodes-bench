@@ -148,6 +148,8 @@ def make_handler(workbench: Workbench, public_url=None):
                     self.send_json(workbench.fa_board.start(payload), 202)
                 elif path == "/api/fa/review" and isinstance(payload, dict):
                     self.send_json(workbench.fa_board.review(payload))
+                elif path == "/api/fa/continue" and isinstance(payload, dict):
+                    self.send_json(workbench.fa_board.continue_in_claude(payload))
                 elif path == "/api/fa/translate" and isinstance(payload, dict):
                     self.send_json(workbench.fa_board.translate(payload))
                 elif path == "/api/runs":
