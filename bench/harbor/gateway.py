@@ -949,18 +949,19 @@ class Stats:
         self.lock = threading.Lock()
         self.started_at = now_iso()
         self.dirty = False
-        self.domains, self.overseas_days = self.load()
+        self.domains, self.overseas_hosts = self.load()
 
-    def load(self) -> Tuple[Dict[str, Dict[str, int]], Dict[str, int]]:
+    def load(self) -> Tuple[Dict[str, Dict[str, int]], Dict[str, Dict[str, int]]]:
         try:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}, {}
         domains = saved.get("domains") if isinstance(saved, dict) else None
-        days = saved.get("overseas_days") if isinstance(saved, dict) else None
+        days = saved.get("overseas_hosts") if isinstance(saved, dict) else None
         return ({str(domain): {name: int(row.get(name) or 0) for name in COUNTERS}
                  for domain, row in domains.items() if isinstance(row, dict)} if isinstance(domains, dict) else {},
-                {str(day): int(size) for day, size in days.items()} if isinstance(days, dict) else {})
+                {str(day): {str(host): int(size) for host, size in hosts.items()}
+                 for day, hosts in days.items() if isinstance(hosts, dict)} if isinstance(days, dict) else {})
 
     def fetched(self, domain: str, size: int, stamp: Optional[float] = None) -> None:
         with self.lock:
@@ -969,10 +970,10 @@ class Stats:
     def add_fetched(self, domain: str, size: int, stamp: float) -> None:
         self.domains.setdefault(domain, {name: 0 for name in COUNTERS})["bytes_fetched"] += size
         if is_overseas(domain):
-            day = quota_day(stamp)
-            self.overseas_days[day] = self.overseas_days.get(day, 0) + size
-            for old in sorted(self.overseas_days)[:-OVERSEAS_DAYS_KEPT]:
-                del self.overseas_days[old]
+            hosts = self.overseas_hosts.setdefault(quota_day(stamp), {})
+            hosts[domain] = hosts.get(domain, 0) + size
+            for old in sorted(self.overseas_hosts)[:-OVERSEAS_DAYS_KEPT]:
+                del self.overseas_hosts[old]
         self.dirty = True
 
     def record(self, line: str) -> None:
@@ -1009,7 +1010,8 @@ class Stats:
         with self.lock:
             return {"schema_version": 1, "started_at": self.started_at,
                     "domains": {domain: dict(row) for domain, row in sorted(self.domains.items())},
-                    "overseas_days": dict(sorted(self.overseas_days.items()))}
+                    "overseas_days": {day: sum(hosts.values()) for day, hosts in sorted(self.overseas_hosts.items())},
+                    "overseas_hosts": {day: dict(hosts) for day, hosts in sorted(self.overseas_hosts.items())}}
 
     def save(self) -> None:
         with self.lock:

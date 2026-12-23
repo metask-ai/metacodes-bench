@@ -272,6 +272,7 @@ def overseas_usage(executor: Executor, gateway: Dict, now: Optional[dt.datetime]
     used = days.get(today, 0)
     state = "ok" if limit is None or used < WARN_SHARE * limit else "warning" if used < limit else "exceeded"
     return {"date": today, "today_bytes": used, "daily_limit_bytes": limit, "state": state,
+            "top_hosts": (gateway.get("overseas_top_hosts") or {}).get(today, []),
             "month_bytes": sum(size for day, size in days.items() if day[:7] == today[:7])}
 
 

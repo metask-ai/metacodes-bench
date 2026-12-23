@@ -26,6 +26,7 @@ import io
 import json
 import math
 import re
+import sys
 from bisect import bisect_left
 from collections import Counter
 from pathlib import Path
@@ -84,6 +85,13 @@ TAIL_BYTES = 8000
 
 
 # ---------------------------------------------------------------- reading
+
+
+def log(message: str) -> None:
+    """Print a line, escaping what the console's encoding cannot show."""
+
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(message.encode(encoding, "backslashreplace").decode(encoding), flush=True)
 
 
 def read_json(path: Path) -> Optional[Any]:
