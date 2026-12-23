@@ -116,6 +116,15 @@ function button(cls, fn, ...children) {
   b.onclick = fn;
   return b;
 }
+function translatable(el) {
+  el.dataset.translate = '';
+  return el;
+}
+function translateButton() {
+  const b = h('button', 'btn');
+  b.dataset.translateToggle = '';
+  return b;
+}
 function link(href, ...children) {
   const a = h('a', 'link', ...children);
   a.href = href;
@@ -164,7 +173,7 @@ function popup(text, content, short = false) {
   close.setAttribute('aria-label', '关闭');
   const head = h('h2', '', text);
   head.id = 'dialog-title';
-  modal.replaceChildren(div('row between', head, close), content);
+  modal.replaceChildren(div('row between', head, div('flex', board.can_edit && content.querySelector('[data-translate]') && translateButton(), close)), content);
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
 }
@@ -782,7 +791,7 @@ function preview(r, limit = 3) {
           return div(
             'event' + (idx >= 0 && s.id === critical ? ' keyevent' : ''),
             small('STEP ' + s.id + ' · ' + s.source),
-            h('p', 'excerpt', text.slice(0, cap) + (text.length > cap ? '…' : '') || '无文本内容'),
+            translatable(h('p', 'excerpt', text.slice(0, cap) + (text.length > cap ? '…' : '') || '无文本内容')),
           );
         }),
       );
@@ -874,7 +883,7 @@ function inspector() {
         div('flex', tag(cat(r)), bold(label(r))),
         button('link', () => detail(r), '查看归因', icon('right')),
       ),
-      h('p', 'muted', explanation(r)),
+      translatable(h('p', 'muted', explanation(r))),
       match && button('link', () => showPatterns(match), icon('waves'), match.name, ' · ' + match.items.size + ' 条'),
     ),
   );
@@ -885,8 +894,8 @@ function explanation(r) {
   if (r.source === 'rule') return '环境规则命中 · ' + r.cause;
   if (r.source === 'missing') return '没有可核对的 Agent 步骤，请人工复核。' + (r.cause || '');
   return (
-    r.finding?.abstention_reason ||
     r.finding?.rationale ||
+    r.finding?.abstention_reason ||
     r.finding?.causal_chain?.[0] ||
     r.cause ||
     { pass: '验证通过，作为对照样本', wait: '等待模型分析', running: '评测中' }[cat(r)] ||
@@ -922,8 +931,8 @@ function showPatterns(p) {
       div(
         'stack pad',
         h('h2', 'break', p.name),
-        h('p', 'muted', p.description || ''),
-        p.mechanism && div('note', p.mechanism),
+        translatable(h('p', 'muted', p.description || '')),
+        p.mechanism && translatable(div('note', p.mechanism)),
         link('/#/fa/' + encodeURIComponent(p.analysis), '查看检测器与裁判记录', icon('arrow')),
         h('h3', '', '命中 ' + hits.length + ' 条'),
         div('', hits),
@@ -951,7 +960,7 @@ function editor(r) {
     'panel pad stack',
     h('h3', '', 'AutoFA 归因'),
     div('flex', tag(cat(r)), bold(label(r))),
-    h('p', 'muted', explanation(r)),
+    translatable(h('p', 'muted', explanation(r))),
   );
   if (!board.can_edit || ['pass', 'running'].includes(cat(r))) return form;
   const apply = button('btn primary', () => save(input.value), '应用分类');
@@ -999,10 +1008,10 @@ function detail(r) {
       h('h3', '', '原始归因 · ' + (f.code || '弃权')),
       div(
         'note',
-        f.rationale || f.abstention_reason || '',
-        (f.causal_chain || []).map((item) => h('p', '', item)),
+        translatable(h('p', '', f.rationale || f.abstention_reason || '')),
+        (f.causal_chain || []).map((item) => translatable(h('p', '', item))),
         (f.citations || []).map((c) => div('terminal', (c.artifact || c.step || '') + ' ' + c.quote)),
-        f.counterfactual && h('p', '', f.counterfactual),
+        f.counterfactual && translatable(h('p', '', f.counterfactual)),
       ),
       f.peers?.length > 0
         ? div(

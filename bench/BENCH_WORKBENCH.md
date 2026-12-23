@@ -1943,6 +1943,13 @@ Select a trace to inspect evidence or adjust one of the 53 AutoFA codes.
 Manual decisions in `bench/fa/reviews.json` take precedence and can be undone.
 A missing diagnosis or invalid trace without agent activity may need review.
 
+**翻译成中文**, in the dialogs here and in the header of the analysis, trace and
+trace comparison pages, shows English diagnoses, agent messages and tool output
+in Chinese; **显示原文** switches back. Only text on screen is translated, by the
+workbench's Claude Code sign-in (Haiku, then Sonnet for text Haiku leaves in
+English), and each translation is saved in `bench/fa/translations/`. Code, commands and quoted evidence stay as recorded,
+and so does any single passage over 8,000 characters. The choice is kept per browser.
+
 **开始分析** covers the selected tasks and the agents ticked in the
 confirmation, MetaCodes by default. It does not wait for the profiles to
 finish; running attempts are left out. The launch is refused if a confirmed

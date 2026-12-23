@@ -720,6 +720,7 @@ async function render() {
   try {
     if (r.view !== 'overview') $('#create-run').hidden = true;
     syncPriceControl(r.view);
+    $('#translate').hidden = !['fa', 'trial', 'trace'].includes(r.view);
     let node;
     if (r.view === 'settings') node = await renderSettings(r.tab);
     else if (r.view === 'monitor') node = await renderMonitor(r.executor);
@@ -4077,7 +4078,7 @@ function renderFaDiscoverView(analysis, detectors) {
                 v.trial && jobName
                   ? h('a', { href: faTrialHref(jobName, v.trial), class: 'mono fa-trial-link', text: v.trial })
                   : h('span', { class: 'mono muted', text: v.trial || '—' })),
-              h('p', { class: 'fa-text', text: v.rationale || '无裁判说明' }));
+              h('p', { class: 'fa-text', 'data-translate': true, text: v.rationale || '无裁判说明' }));
           }))
           : h('div', { class: 'muted fa-note', text: '暂无逐条裁判理由。' }));
 
@@ -4115,10 +4116,10 @@ function renderFaDiscoverView(analysis, detectors) {
               det.rating ? faCodeTag(det.rating) : null))),
         det.description ? h('div', { class: 'fa-field' },
           h('span', { class: 'fa-field-label', text: '模式描述' }),
-          h('p', { class: 'fa-text', text: det.description })) : null,
+          h('p', { class: 'fa-text', 'data-translate': true, text: det.description })) : null,
         det.mechanism ? h('div', { class: 'fa-field' },
           h('span', { class: 'fa-field-label', text: '失效机理' }),
-          h('p', { class: 'fa-text muted', text: det.mechanism })) : null,
+          h('p', { class: 'fa-text muted', 'data-translate': true, text: det.mechanism })) : null,
         h('div', { class: 'fa-stat-grid' }, statItems.map(([label, val]) => h('div', { class: 'fa-stat' },
           h('span', { text: label }),
           h('strong', { class: 'mono', text: val })))),
@@ -4310,13 +4311,13 @@ function renderFaClassifyView(analysis, classifications, taxonomy) {
             item.trial && jobName
               ? h('a', { href: faTrialHref(jobName, item.trial), class: 'mono fa-trial-link', text: item.trial })
               : h('span', { class: 'mono muted', text: item.trial || '—' }))),
-        item.rationale ? h('p', { class: 'fa-text', text: item.rationale }) : null,
+        item.rationale ? h('p', { class: 'fa-text', 'data-translate': true, text: item.rationale }) : null,
         chain.length ? h('div', { class: 'fa-subblock' },
           h('span', { class: 'fa-field-label', text: '因果链' }),
-          h('ol', { class: 'fa-chain' }, chain.map((step) => h('li', { text: step })))) : null,
+          h('ol', { class: 'fa-chain' }, chain.map((step) => h('li', { 'data-translate': true, text: step })))) : null,
         item.counterfactual ? h('div', { class: 'fa-counterfactual' },
           h('span', { class: 'fa-field-label', text: '反事实推理' }),
-          h('p', { class: 'fa-text', text: item.counterfactual })) : null,
+          h('p', { class: 'fa-text', 'data-translate': true, text: item.counterfactual })) : null,
         citations.length ? h('div', { class: 'fa-subblock' },
           h('span', { class: 'fa-field-label', text: '证据引用' }),
           h('div', { class: 'fa-citations' }, citations.map((c) => h('div', { class: 'fa-citation' },
@@ -4350,10 +4351,10 @@ function renderFaClassifyView(analysis, classifications, taxonomy) {
             item.trial && jobName
               ? h('a', { href: faTrialHref(jobName, item.trial), class: 'mono fa-trial-link', text: item.trial })
               : h('span', { class: 'mono muted', text: item.trial || '—' }))),
-        item.rationale ? h('p', { class: 'fa-text', text: item.rationale }) : null,
+        item.rationale ? h('p', { class: 'fa-text', 'data-translate': true, text: item.rationale }) : null,
         chain.length ? h('div', { class: 'fa-subblock' },
           h('span', { class: 'fa-field-label', text: '观测过程' }),
-          h('ol', { class: 'fa-chain' }, chain.map((step) => h('li', { text: step })))) : null,
+          h('ol', { class: 'fa-chain' }, chain.map((step) => h('li', { 'data-translate': true, text: step })))) : null,
         citations.length ? h('div', { class: 'fa-subblock' },
           h('span', { class: 'fa-field-label', text: '证据引用' }),
           h('div', { class: 'fa-citations' }, citations.map((c) => h('div', { class: 'fa-citation' },
@@ -4661,12 +4662,12 @@ function tracePanel(t, jobName, suite) {
           h('strong', { text: heading, title: [call?.redundant ? '重复调用（同工具同参）' : null,
             error && call?.recovered ? '1–3 步内已恢复' : null,
             call?.error_kind === 'usage' ? '工具级错误（参数/Schema/误用）' : null].filter(Boolean).join(' · ') }),
-          !call && s.message ? h('div', { class: 'msg-text', text: s.message }) : null,
+          !call && s.message ? h('div', { class: 'msg-text', 'data-translate': true, text: s.message }) : null,
           !call && s.reasoning ? h('details', { class: 'reason', 'data-key': scope + key },
-            h('summary', { text: '思考过程' }), h('pre', { text: s.reasoning })) : null,
+            h('summary', { text: '思考过程' }), h('pre', { 'data-translate': true, text: s.reasoning })) : null,
           ...(call ? [h('b', { text: '输入参数' }), h('pre', { text: call.arguments })] : []),
           ...results.flatMap((o) => [h('b', { class: o.is_error ? 'flag' : '', text: o.is_error ? '错误结果' : '结果' }),
-            h('pre', { text: o.content })]),
+            h('pre', { 'data-translate': true, text: o.content })]),
         ].filter(Boolean),
       };
       entries.push(entry);
@@ -5911,7 +5912,7 @@ async function renderTraceCompare(routeReq) {
               const title = call.name + (call.elapsed_ms != null ? ' · ' + msf(call.elapsed_ms) : '') + (callTags.length ? ' · ' + callTags.join(' / ') : '');
               const blocks = [
                 argText ? h('pre', { class: 'tc-pre', text: argText }) : null,
-                ...obs.map((o) => h('pre', { class: 'tc-pre' + (o.is_error ? ' err' : ''), text: o.content })),
+                ...obs.map((o) => h('pre', { class: 'tc-pre' + (o.is_error ? ' err' : ''), 'data-translate': true, text: o.content })),
               ];
               const label = h('span', { class: 'tc-tool-pill' + (callErr ? ' err' : ''), text: title });
               if (viewState.expandOutputs) return h('div', {}, label, ...blocks);
@@ -5938,11 +5939,11 @@ async function renderTraceCompare(routeReq) {
                 !toolNodes.length && sp?.summary && sp.summary !== srcLabel ? h('span', { class: 'tc-step-sum mono', text: sp.summary }) : null,
                 isDiv ? h('span', { class: 'tag warn', text: '分叉' }) : null,
                 hasErr ? h('span', { class: 'tag neg', text: '报错' }) : null)),
-            s.message ? h('div', { class: 'tc-step-msg', text: s.message }) : null,
+            s.message ? h('div', { class: 'tc-step-msg', 'data-translate': true, text: s.message }) : null,
             s.reasoning ? h('details', { class: 'reason', 'data-key': `${entry.key}-reason-${s.id}` },
-              h('summary', { text: '思考过程' }), h('pre', { class: 'tc-pre', text: s.reasoning })) : null,
+              h('summary', { text: '思考过程' }), h('pre', { class: 'tc-pre', 'data-translate': true, text: s.reasoning })) : null,
             ...toolNodes,
-            ...unmatched.map((o) => h('pre', { class: 'tc-pre' + (o.is_error ? ' err' : ''), text: o.content })));
+            ...unmatched.map((o) => h('pre', { class: 'tc-pre' + (o.is_error ? ' err' : ''), 'data-translate': true, text: o.content })));
           });
 
           const stepList = h('div', {

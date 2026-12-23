@@ -35,6 +35,8 @@ STATIC = {
     "/autofa": ("autofa.html", "text/html; charset=utf-8"),
     "/autofa.css": ("autofa.css", "text/css; charset=utf-8"),
     "/autofa.js": ("autofa.js", "text/javascript; charset=utf-8"),
+    "/translate.css": ("translate.css", "text/css; charset=utf-8"),
+    "/translate.js": ("translate.js", "text/javascript; charset=utf-8"),
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/viewer.css": ("viewer.css", "text/css; charset=utf-8"),
@@ -51,7 +53,7 @@ SECURITY_HEADERS = (
 
 
 # A profile run lists task names for every dataset; other bodies are small.
-POST_LIMITS = {"/api/profiles/run": 512 * 1024, "/api/fa/start": 512 * 1024}
+POST_LIMITS = {"/api/profiles/run": 512 * 1024, "/api/fa/start": 512 * 1024, "/api/fa/translate": 64 * 1024}
 POST_LIMIT = 16384
 CHANGE_PING_S = 15.0
 
@@ -146,6 +148,8 @@ def make_handler(workbench: Workbench, public_url=None):
                     self.send_json(workbench.fa_board.start(payload), 202)
                 elif path == "/api/fa/review" and isinstance(payload, dict):
                     self.send_json(workbench.fa_board.review(payload))
+                elif path == "/api/fa/translate" and isinstance(payload, dict):
+                    self.send_json(workbench.fa_board.translate(payload))
                 elif path == "/api/runs":
                     self.send_json(workbench.launch(payload), 202)
                 elif path == "/api/profiles/run":

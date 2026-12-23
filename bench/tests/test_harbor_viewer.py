@@ -938,6 +938,8 @@ class ServerTest(unittest.TestCase):
             ("/index.html", "text/html"),
             ("/viewer.js", "text/javascript"),
             ("/viewer.css", "text/css"),
+            ("/translate.js", "text/javascript"),
+            ("/translate.css", "text/css"),
         ):
             with self.subTest(path=path):
                 status, headers, body = self.get(path)
@@ -1514,7 +1516,7 @@ class FakeNode {{
   }}
   set textContent(v) {{ this._text = String(v); }}
 }}
-const nodes = {{ '#title': new FakeNode('h1'), '#crumbs': new FakeNode('div'), '#create-run': new FakeNode('button') }};
+const nodes = {{ '#title': new FakeNode('h1'), '#crumbs': new FakeNode('div'), '#create-run': new FakeNode('button'), '#translate': new FakeNode('button') }};
 const ctx = {{
   Node: FakeNode, AbortController,
   URL: {{ createObjectURL: () => '', revokeObjectURL: () => {{}} }},

@@ -1,0 +1,4 @@
+[data-translate=pending]::after,[data-translate=failed]::after,[data-translate=long]::after{display:block;margin-top:4px;font-size:11px;opacity:.7}
+[data-translate=pending]::after{content:"翻译中…"}
+[data-translate=failed]::after{content:"翻译失败，保留原文"}
+[data-translate=long]::after{content:"内容过长，保留原文"}
