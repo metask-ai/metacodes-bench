@@ -4373,6 +4373,7 @@ async function renderFailureAnalysis(jobName, analysisId) {
     const res = await api('/api/fa/analyses' + (jobName ? '?job=' + encodeURIComponent(jobName) : ''));
     const analyses = Array.isArray(res?.analyses) ? res.analyses : [];
     state.live = analyses.some((a) => a.status === 'running');
+    state.poll = state.live;
     $('#title').textContent = jobName ? `失败分析 · ${jobName}` : '失败分析';
     crumbs([
       { text: 'Profiles', href: '#/' },

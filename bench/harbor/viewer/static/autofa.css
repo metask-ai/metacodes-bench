@@ -126,6 +126,9 @@ main{padding-bottom:50px}
 .mobile,.return{display:none}
 .pending,.selection{background:color-mix(in srgb,var(--accent) 6%,var(--panel));padding:11px 20px;font-size:13px;color:var(--accent)}
 .pending{margin-bottom:14px}
+.feed{margin-bottom:14px}
+.feed summary{cursor:pointer;padding:11px 20px;font-size:13px}
+.feedlist{max-height:300px;overflow:auto;padding:0 20px 8px}
 .pivotrow{display:grid;grid-template-columns:1.45fr repeat(4,1fr) .5fr;gap:20px;text-align:center;padding:9px 24px;border-bottom:1px solid var(--line);align-items:center;font-size:13px}
 .pivotrow:first-child{background:var(--soft);padding-block:15px;color:var(--sub)}
 .pivotrow>:first-child{text-align:left}

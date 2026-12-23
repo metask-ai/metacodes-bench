@@ -76,7 +76,8 @@ let selected,
   criteria = {},
   loading = 0,
   timer,
-  poll;
+  poll,
+  feedOpen;
 const fmt = (n) => String(n).padStart(2, '0');
 const pct = (n, total) => (total ? Math.round((n * 100) / total) + '%' : '—');
 const cat = (r) => board.taxonomy[r.code]?.category || r.code;
@@ -1059,6 +1060,7 @@ function start() {
   checkbox.onchange = describe;
   async function submit() {
     launch.disabled = true;
+    error.textContent = '正在检查 ' + engine() + ' 是否已登录…';
     const jobs = {};
     for (const r of targets()) (jobs[r.job] ??= []).push(r.trial);
     try {
@@ -1207,6 +1209,32 @@ function heading() {
     div('run', small('规则已识别 ' + rules + ' 条环境故障'), go),
   );
 }
+function progressText(info) {
+  const done = info.total > 0 && '已完成 ' + info.results.length + '/' + info.total + ' 条归因';
+  return [info.stage, done, info.suite, info.model].filter(Boolean).join(' · ');
+}
+function resultFeed(info) {
+  if (!info.results?.length) return null;
+  const byKey = new Map(traces.map((r) => [r.key, r]));
+  const found = info.results.map((x) => byKey.get(JSON.stringify([x.job, x.trial]))).filter((r) => r?.finding);
+  if (!found.length) return null;
+  const feed = h(
+    'details',
+    'panel feed',
+    h('summary', '', '本次归因结果 · ' + found.length + ' 条，最新的在最前'),
+    div(
+      'feedlist',
+      found
+        .reverse()
+        .map((r) =>
+          button('lineitem', () => detail(r), tag(cat(r), label(r)), h('span', 'grow break', title(r)), small(names[r.a])),
+        ),
+    ),
+  );
+  feed.open = feedOpen ?? info.running;
+  feed.ontoggle = () => (feedOpen = feed.open);
+  return feed;
+}
 function render() {
   document.body.classList.remove('m0', 'm1', 'm2', 'm3');
   document.body.classList.add('m' + view);
@@ -1219,7 +1247,7 @@ function render() {
   }
   const info = board.refresh;
   const banner = info.running
-    ? info.stage + ' · ' + info.suite + ' · ' + info.model
+    ? progressText(info)
     : info.suite === board.suite && info.model === board.model && info.error
       ? info.error + ' · ' + info.id
       : board.blocked;
@@ -1255,6 +1283,7 @@ function render() {
       'shell',
       heading(),
       banner && div('pending', banner),
+      resultFeed(info),
       profiles,
       view > 0 && scopeStrip(),
       board.trials.length
@@ -1274,14 +1303,26 @@ function monitor() {
         notify(state.error || '分析完成');
         return;
       }
-      board.refresh = state;
-      const note = document.querySelector('.pending');
-      if (note) note.textContent = state.stage + ' · ' + state.suite + ' · ' + state.model;
+      const advanced = state.results.length !== board.refresh.results.length || state.stage !== board.refresh.stage;
+      if (advanced && document.activeElement?.tagName !== 'SELECT') await showNewResults();
+      else document.querySelector('.pending').textContent = progressText(state);
     } catch (e) {
       notify(e.message);
     }
     monitor();
   }, 5000);
+}
+async function showNewResults() {
+  const seq = loading;
+  const result = await api('/api/fa/matrix' + location.search);
+  if (seq !== loading) return;
+  const scrolled = ['.feedlist', '.work'].map((area) => [area, document.querySelector(area)?.scrollTop]);
+  const sourcesOpen = document.querySelector('.sources')?.open;
+  board = result;
+  prepare();
+  render();
+  for (const [area, top] of scrolled) document.querySelector(area)?.scrollTo(0, top || 0);
+  document.querySelector('.sources').open = sourcesOpen;
 }
 async function load() {
   const seq = ++loading;

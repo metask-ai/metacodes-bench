@@ -41,8 +41,9 @@ def export_peers(store, directory, rows):
     peers.save(directory, rows)
 
 
-def classify_job(store, root, job, rows, harness):
+def classify_job(store, root, job, rows, harness, started):
     directory = runner.results_dir(root, "classify", job)
+    started(directory.name)
     try:
         exported = materialize(store, directory / "input", job, rows)
         export_peers(store, directory, rows)
@@ -59,7 +60,7 @@ def classify_job(store, root, job, rows, harness):
         raise
 
 
-def execute(store, root, plan, progress):
+def execute(store, root, plan, progress, started):
     failures = []
     jobs = plan["jobs"]
     harness = plan["harness"]
@@ -68,7 +69,7 @@ def execute(store, root, plan, progress):
     for i, (job, rows) in enumerate(pending.items(), 1):
         progress(f"{runner.HARNESSES[harness]} 归因 · 作业 {i}/{len(pending)}")
         try:
-            if not classify_job(store, root, job, rows, harness):
+            if not classify_job(store, root, job, rows, harness, started):
                 failures.append(job)
         except Exception:
             traceback.print_exc()
@@ -109,11 +110,15 @@ def main(config, batch):
             state["stage"] = stage
             atomic_json(path, state)
 
+        def started(analysis):
+            state["analyses"].append(analysis)
+            atomic_json(path, state)
+
         plan = read(path.parent / "batches" / batch / "plan.json")
         runner.use_autofa_home(root)
         store = Store(store_config.for_workbench(settings(config), config))
         try:
-            failures = execute(store, root, plan, progress)
+            failures = execute(store, root, plan, progress, started)
         finally:
             store.close()
         if failures:

@@ -16,6 +16,8 @@ TRIAL_FIELDS = ("task", "job", "trial", "attempt_number", "status", "cause", "tu
 AGENTS = ("claude-code", "codex", "pi", "metacodes")
 BASELINE = "metacodes"
 HARNESSES = {"claude": "Claude Code", "codex": "Codex"}
+LOGIN_COMMANDS = {"claude": "claude auth login", "codex": "codex login"}
+ENGINE_CHECK_TIMEOUT_S = 30
 PROVIDER_OUTAGES = {
     "provider:rate_limit",
     "provider:overloaded",
@@ -179,6 +181,29 @@ def reference_traces(trials):
     return best
 
 
+def engine_problem(config, harness):
+    from bench.harbor.fa.runner import subscription_env
+
+    name = HARNESSES[harness]
+    try:
+        check = subprocess.run(
+            [sys.executable, "-m", "bench.harbor.fa.engine", str(config.parent.absolute()), harness],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            env=subscription_env(),
+            timeout=ENGINE_CHECK_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return f"检查 {name} 登录状态超时，请稍后重试"
+    if check.returncode == 0:
+        return ""
+    reason = check.stdout.strip()
+    if reason.endswith("not signed in"):
+        return f"{name} 未登录。请在运行工作台的机器上执行 {LOGIN_COMMANDS[harness]}，或换一个分析引擎"
+    return f"{name} 暂不可用：{reason or check.stderr.strip()[-300:]}"
+
+
 def confirmed_jobs(trials, chosen, discover):
     if not isinstance(chosen, dict) or not all(isinstance(names, list) for names in chosen.values()):
         raise ValueError("无效的分析范围")
@@ -218,6 +243,19 @@ class Board:
     def status(self):
         if not self.root:
             return {}
+        state = self.batch()
+        return {**state, "results": self.results(state)}
+
+    def results(self, state):
+        found = []
+        for analysis in state.get("analyses") or []:
+            result = self.wb.fa_analysis(analysis)
+            if result:
+                job = result["analysis"]["job"]
+                found.extend({"job": job, "trial": row["trial"]} for row in result["classifications"])
+        return found
+
+    def batch(self):
         state = read(self.root / "batch.json")
         if state.get("running") and not worker_lock_held(self.root, "batch"):
             if self.process is None or self.process.poll() is not None:
@@ -390,7 +428,7 @@ class Board:
         if not self.wb.can_launch:
             raise ValueError("当前工作台为只读模式")
         with self.lock:
-            if self.status().get("running"):
+            if self.batch().get("running"):
                 raise ValueError("已有分析在运行")
             board = self.matrix(payload.get("suite"), payload.get("model"), payload.get("profiles"))
             if not board["options"]:
@@ -404,6 +442,9 @@ class Board:
             jobs = confirmed_jobs(board["trials"], payload.get("jobs"), discover)
             if not any(r["code"] != "pass" for rows in jobs.values() for r in rows):
                 raise ValueError("没有待分析的失败 Trace")
+            problem = engine_problem(self.wb.manager.config_path, harness)
+            if problem:
+                raise ValueError(problem)
             batch = uuid.uuid4().hex
             plan = self.root / "batches" / batch / "plan.json"
             atomic_json(plan, {"jobs": jobs, "discover": discover, "harness": harness})
@@ -414,6 +455,8 @@ class Board:
                 "suite": board["suite"],
                 "model": board["model"],
                 "harness": harness,
+                "total": sum(r["code"] == "wait" for rows in jobs.values() for r in rows),
+                "analyses": [],
             }
             atomic_json(self.root / "batch.json", state)
             with (plan.parent / "worker.log").open("wb") as log:
@@ -430,4 +473,4 @@ class Board:
                     stderr=subprocess.STDOUT,
                     start_new_session=True,
                 )
-            return state
+            return {**state, "results": []}
