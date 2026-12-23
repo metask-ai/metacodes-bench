@@ -358,9 +358,9 @@ footer{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;font-s
 .trace-row:focus-visible,.trace-detail:focus-visible{outline-offset:-2px}
 .trace-preview{flex:1;min-width:0;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .trace-detail{background:var(--ground);border-left:1px solid var(--border);font-size:12px;overflow-wrap:anywhere}
-.trace-detail strong,.trace-detail>b{display:block;padding:12px 16px}
+.trace-detail strong,.trace-record b{display:block;padding:12px 16px}
 .trace-detail strong{border-bottom:1px solid var(--border);font-size:13px}
-.trace-detail>b{color:var(--muted);font-weight:500}
+.trace-record>b{color:var(--muted);font-weight:500}
 .trace-detail pre{border:0;padding:0 16px 14px;max-height:none;overflow:visible}
 .trace-detail .msg-text,.trace-detail details{margin:14px 16px}
 .trace-detail pre+b{border-top:1px solid var(--border)}
@@ -742,6 +742,8 @@ details[open]>.profile-settings-summary::after{content:"收起 ▴"}
 .tc-step.div{border-left:2px solid var(--warning)}
 .tc-step.err{border-left:2px solid var(--negative)}
 .tc-step.act{background:#6a9dd91a;box-shadow:inset 2px 0 var(--accent)}
+.tc-step-body{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0}
+.trace-detail .step-summary{margin:14px 16px}
 .tc-step-hd{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px}
 .tc-step-id{font:600 11.5px var(--mono);display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
 .tc-tool-pill{font:11px var(--mono);color:var(--accent);background:rgba(106,157,217,.12);padding:1px 6px;border-radius:3px}

@@ -2,3 +2,5 @@
 [data-translate=pending]::after{content:"翻译中…"}
 [data-translate=failed]::after{content:"翻译失败，保留原文"}
 [data-translate=long]::after{content:"内容过长，保留原文"}
+.step-summary{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
+.step-original>summary{cursor:pointer;font-size:11px;opacity:.7}

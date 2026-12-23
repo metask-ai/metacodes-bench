@@ -120,6 +120,11 @@ function translatable(el) {
   el.dataset.translate = '';
   return el;
 }
+function stepBody(step, ...children) {
+  const el = translatable(div('', ...children));
+  el.traceStep = step;
+  return el;
+}
 function translateButton() {
   const b = h('button', 'btn');
   b.dataset.translateToggle = '';
@@ -791,7 +796,7 @@ function preview(r, limit = 3) {
           return div(
             'event' + (idx >= 0 && s.id === critical ? ' keyevent' : ''),
             small('STEP ' + s.id + ' · ' + s.source),
-            translatable(h('p', 'excerpt', text.slice(0, cap) + (text.length > cap ? '…' : '') || '无文本内容')),
+            stepBody(s.step, h('p', 'excerpt', text.slice(0, cap) + (text.length > cap ? '…' : '') || '无文本内容')),
           );
         }),
       );

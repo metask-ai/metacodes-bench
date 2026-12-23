@@ -4558,6 +4558,12 @@ function timePanel(t) {
     panel('工具耗时', `${timing.reduce((a, x) => a + x.calls, 0)} 次`, tools));
 }
 
+function stepBody(step, className, children) {
+  const el = h('div', { class: className, 'data-translate': true }, children);
+  el.traceStep = step;
+  return el;
+}
+
 function tracePanel(t, jobName, suite) {
   const { row: r, steps } = t;
   const scope = JSON.stringify([location.hash, jobName, r.trial]);
@@ -4662,13 +4668,15 @@ function tracePanel(t, jobName, suite) {
           h('strong', { text: heading, title: [call?.redundant ? '重复调用（同工具同参）' : null,
             error && call?.recovered ? '1–3 步内已恢复' : null,
             call?.error_kind === 'usage' ? '工具级错误（参数/Schema/误用）' : null].filter(Boolean).join(' · ') }),
-          !call && s.message ? h('div', { class: 'msg-text', 'data-translate': true, text: s.message }) : null,
-          !call && s.reasoning ? h('details', { class: 'reason', 'data-key': scope + key },
-            h('summary', { text: '思考过程' }), h('pre', { 'data-translate': true, text: s.reasoning })) : null,
-          ...(call ? [h('b', { text: '输入参数' }), h('pre', { text: call.arguments })] : []),
-          ...results.flatMap((o) => [h('b', { class: o.is_error ? 'flag' : '', text: o.is_error ? '错误结果' : '结果' }),
-            h('pre', { 'data-translate': true, text: o.content })]),
-        ].filter(Boolean),
+          stepBody(s, 'trace-record', [
+            !call && s.message ? h('div', { class: 'msg-text', text: s.message }) : null,
+            !call && s.reasoning ? h('details', { class: 'reason', 'data-key': scope + key },
+              h('summary', { text: '思考过程' }), h('pre', { text: s.reasoning })) : null,
+            ...(call ? [h('b', { text: '输入参数' }), h('pre', { text: call.arguments })] : []),
+            ...results.flatMap((o) => [h('b', { class: o.is_error ? 'flag' : '', text: o.is_error ? '错误结果' : '结果' }),
+              h('pre', { text: o.content })]),
+          ]),
+        ],
       };
       entries.push(entry);
     }
@@ -5912,7 +5920,7 @@ async function renderTraceCompare(routeReq) {
               const title = call.name + (call.elapsed_ms != null ? ' · ' + msf(call.elapsed_ms) : '') + (callTags.length ? ' · ' + callTags.join(' / ') : '');
               const blocks = [
                 argText ? h('pre', { class: 'tc-pre', text: argText }) : null,
-                ...obs.map((o) => h('pre', { class: 'tc-pre' + (o.is_error ? ' err' : ''), 'data-translate': true, text: o.content })),
+                ...obs.map((o) => h('pre', { class: 'tc-pre' + (o.is_error ? ' err' : ''), text: o.content })),
               ];
               const label = h('span', { class: 'tc-tool-pill' + (callErr ? ' err' : ''), text: title });
               if (viewState.expandOutputs) return h('div', {}, label, ...blocks);
@@ -5939,11 +5947,11 @@ async function renderTraceCompare(routeReq) {
                 !toolNodes.length && sp?.summary && sp.summary !== srcLabel ? h('span', { class: 'tc-step-sum mono', text: sp.summary }) : null,
                 isDiv ? h('span', { class: 'tag warn', text: '分叉' }) : null,
                 hasErr ? h('span', { class: 'tag neg', text: '报错' }) : null)),
-            s.message ? h('div', { class: 'tc-step-msg', 'data-translate': true, text: s.message }) : null,
+            stepBody(s, 'tc-step-body', [s.message ? h('div', { class: 'tc-step-msg', text: s.message }) : null,
             s.reasoning ? h('details', { class: 'reason', 'data-key': `${entry.key}-reason-${s.id}` },
-              h('summary', { text: '思考过程' }), h('pre', { class: 'tc-pre', 'data-translate': true, text: s.reasoning })) : null,
+              h('summary', { text: '思考过程' }), h('pre', { class: 'tc-pre', text: s.reasoning })) : null,
             ...toolNodes,
-            ...unmatched.map((o) => h('pre', { class: 'tc-pre' + (o.is_error ? ' err' : ''), 'data-translate': true, text: o.content })));
+            ...unmatched.map((o) => h('pre', { class: 'tc-pre' + (o.is_error ? ' err' : ''), text: o.content }))]));
           });
 
           const stepList = h('div', {
