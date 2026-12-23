@@ -13,7 +13,7 @@ import yaml
 
 from bench.harbor.bench import data, fa_board, triage
 from bench.harbor.bench.runner import atomic_json
-from bench.harbor.fa import batch, classify, cli, discover, peers, runner
+from bench.harbor.fa import batch, classify, cli, discover, peers, runner, translate
 from bench.tests.posix_only import POSIX
 
 AUTOFA_RUN = Path(__file__).resolve().parent / "fixtures" / "autofa_run"
@@ -163,6 +163,47 @@ class FaBoardTest(unittest.TestCase):
         status = self.board.status()
         self.wb.fa_analysis.assert_called_once_with("now")
         self.assertEqual((status["total"], status["results"]), (2, [{"job": "codex", "trial": "t__1"}]))
+
+
+class FaTranslateTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name) / "translations"
+        cli_path = mock.patch("autofa.harness.claude_cli.find_claude_cli", return_value="claude")
+        cli_path.start()
+        self.addCleanup(cli_path.stop)
+
+    def reply(self, translation=None, **fields):
+        output = {"is_error": False, "structured_output": {"translation": translation}, **fields}
+        finished = mock.Mock(stdout=json.dumps(output), stderr="")
+        return mock.patch.object(translate.subprocess, "run", return_value=finished)
+
+    def test_a_saved_translation_is_reused_without_the_engine(self):
+        with self.reply("证明没有完成。") as engine:
+            for _ in range(2):
+                self.assertEqual(translate.translate(self.directory, "The proof is unfinished."), "证明没有完成。")
+        self.assertEqual(engine.call_count, 1)
+        self.assertIn("\nThe proof is unfinished.\n", engine.call_args.kwargs["input"])
+
+    def test_account_details_the_engine_adds_are_never_shown_or_saved(self):
+        for leaked in ("邮箱是 someone@example.com", f"主工作目录：{Path.home()}/work", "<system-reminder> 上下文"):
+            with self.reply("证明没有完成。" + leaked), self.assertRaisesRegex(ValueError, "已丢弃"):
+                translate.translate(self.directory, "The proof is unfinished.")
+        self.assertFalse(self.directory.exists())
+        with self.reply("联系 someone@example.com"):
+            self.assertEqual(translate.translate(self.directory, "Contact someone@example.com"), "联系 someone@example.com")
+
+    def test_text_the_fast_model_leaves_in_english_goes_to_the_thorough_one(self):
+        with mock.patch.object(translate, "ask_claude", side_effect=["Unfinished proof.", "证明没有完成。"]) as engine:
+            self.assertEqual(translate.translate(self.directory, "Unfinished proof."), "证明没有完成。")
+        self.assertEqual([call.args[0] for call in engine.call_args_list],
+                         [translate.FAST_MODEL, translate.THOROUGH_MODEL])
+
+    def test_an_engine_error_is_reported_and_not_saved(self):
+        with self.reply(is_error=True, structured_output=None, result="Not logged in"), self.assertRaisesRegex(ValueError, "Not logged in"):
+            translate.translate(self.directory, "The proof is unfinished.")
+        self.assertFalse(self.directory.exists())
 
 
 class FaRunnerTest(unittest.TestCase):

@@ -424,6 +424,11 @@ class Board:
             atomic_json(path, reviews)
         return {"ok": True}
 
+    def translate(self, payload):
+        from bench.harbor.fa.translate import translate
+
+        return {"translation": translate(self.root / "translations", payload.get("text"))}
+
     def start(self, payload):
         if not self.wb.can_launch:
             raise ValueError("当前工作台为只读模式")
