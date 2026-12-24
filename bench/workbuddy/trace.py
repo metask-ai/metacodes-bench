@@ -83,6 +83,9 @@ class TraceError(ValueError):
     """The captured headless output cannot support an auditable trajectory."""
 
 
+PROVIDER_REPLAY_BLOCKS = frozenset({"reasoning_item"})
+
+
 def _provider_attempt_id(
     actor_id: str,
     request_sha256: str,
@@ -436,7 +439,7 @@ def transcript_ir(
                         "extra": {"is_error": bool(block.get("is_error", False))},
                     }
                 )
-            else:
+            elif kind not in PROVIDER_REPLAY_BLOCKS:
                 raise TraceError(f"unsupported transcript block type: {kind!r}")
 
         prose = "\n".join(part for part in text_parts if part)
@@ -667,7 +670,7 @@ def _tool_control_metrics(messages: Iterable[Mapping[str, Any]]) -> Dict[str, An
                     "content": block.get("content"),
                     "is_error": is_error,
                 }
-            elif kind not in {"text", "thinking"}:
+            elif kind not in {"text", "thinking"} | PROVIDER_REPLAY_BLOCKS:
                 raise TraceError(f"control metrics found an unsupported transcript block: {kind!r}")
     orphan_results = sorted(set(results) - set(calls))
     if orphan_results:

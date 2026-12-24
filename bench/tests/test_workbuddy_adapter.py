@@ -19,6 +19,7 @@ from bench.workbuddy.trace import (
     TraceError,
     anthropic_messages_endpoint,
     final_result,
+    _tool_control_metrics,
     load_control_metrics,
     load_trace_ir,
     project_state_hash,
@@ -136,6 +137,19 @@ class WorkBuddyTraceTest(unittest.TestCase):
         )
         self.assertEqual(result["cache_read_input_tokens"], 80)
         self.assertEqual(result["cache_creation_input_tokens"], 10)
+
+    def test_provider_replay_blocks_leave_the_trajectory_and_metrics_unchanged(self):
+        thinking = {"type": "thinking", "thinking": "inspect"}
+        call = {"type": "tool_use", "id": "call-1", "name": "Read", "input": "{}"}
+        replay = {"type": "reasoning_item", "model": "m", "item": {"anthropic_messages": {"content": [thinking]}}}
+        plain = [{"role": "assistant", "blocks": [thinking, call]}]
+        replayed = [{"role": "assistant", "blocks": [replay, thinking, call]}]
+        self.assertEqual(transcript_ir(replayed), transcript_ir(plain))
+        self.assertEqual(_tool_control_metrics(replayed), _tool_control_metrics(plain))
+        unknown = [{"role": "assistant", "blocks": [{"type": "future_block"}, thinking]}]
+        for read in (transcript_ir, _tool_control_metrics):
+            with self.assertRaisesRegex(TraceError, "future_block"):
+                read(unknown)
 
     def test_result_is_exactly_once_and_fail_closed(self):
         row = {
