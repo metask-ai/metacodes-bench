@@ -41,8 +41,10 @@ BUNDLE_RUNTIME_EXECUTABLES = (
     "bin/rg",
     "vendor/tinykg/tinykg",
     "vendor/tinykg/tinykgd",
-    "libexec/metacodes/metacodes-formal-kernel",
-    "libexec/metacodes/metacodes-project-kernel",
+)
+KERNEL_LAYOUTS = (
+    ("libexec/metacodes/metacodes-lean-kernel",),
+    ("libexec/metacodes/metacodes-formal-kernel", "libexec/metacodes/metacodes-project-kernel"),
 )
 OPTIONAL_BUNDLE_EXECUTABLES = (
     "bin/metacodes-fs-helper",
@@ -50,7 +52,7 @@ OPTIONAL_BUNDLE_EXECUTABLES = (
 )
 BUNDLE_EXECUTABLES = (
     "bin/" + DEFAULT_EXECUTABLE,
-) + BUNDLE_RUNTIME_EXECUTABLES
+) + BUNDLE_RUNTIME_EXECUTABLES + KERNEL_LAYOUTS[0]
 
 # Interactive tools a headless benchmark trial has nobody to answer, and the
 # multi-agent tools the WorkBuddy runs also keep off.  `disallowed_tools`
@@ -291,8 +293,24 @@ def resolve_executable(executable: Optional[str] = None, env: Optional[Mapping[s
     return checked_executable(executable or source.get(EXECUTABLE_ENV) or DEFAULT_EXECUTABLE)
 
 
-def bundle_executables(executable: str = DEFAULT_EXECUTABLE) -> Tuple[str, ...]:
-    return (f"bin/{checked_executable(executable)}",) + BUNDLE_RUNTIME_EXECUTABLES
+def missing_files(root: Path, files: Iterable[str]) -> List[str]:
+    return [rel for rel in files if not (Path(root) / rel).is_file()]
+
+
+def bundle_kernels(root: Path) -> Tuple[str, ...]:
+    for layout in KERNEL_LAYOUTS:
+        if not missing_files(root, layout):
+            return layout
+    raise BundleError("metacodes bundle is missing its Lean kernels: "
+                      + " or ".join(" + ".join(layout) for layout in KERNEL_LAYOUTS))
+
+
+def bundle_executables(root: Path, executable: str = DEFAULT_EXECUTABLE) -> Tuple[str, ...]:
+    required = (f"bin/{checked_executable(executable)}",) + BUNDLE_RUNTIME_EXECUTABLES
+    missing = missing_files(root, required)
+    if missing:
+        raise BundleError("metacodes bundle is missing " + ", ".join(missing))
+    return required + bundle_kernels(root)
 
 
 def bundle_version(manifest: Mapping[str, Any]) -> Optional[str]:
@@ -331,12 +349,7 @@ def check_bundle(path: Path, executable: str = DEFAULT_EXECUTABLE) -> Dict[str, 
             f"{target.get('id') if isinstance(target, dict) else target!r}, "
             "but Harbor task containers are Linux"
         )
-    required = bundle_executables(executable)
-    missing = [rel for rel in required if not (root / rel).is_file()]
-    if missing:
-        raise BundleError(
-            "metacodes bundle is missing " + ", ".join(missing)
-        )
+    bundle_executables(root, executable)
     return manifest
 
 

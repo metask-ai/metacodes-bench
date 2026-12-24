@@ -200,7 +200,7 @@ class MetacodesAgent(BaseInstalledAgent):
         )
         executables = " ".join(
             shlex.quote(f"{cmd.REMOTE_BUNDLE}/{rel}")
-            for rel in cmd.bundle_executables(self._executable) + present_optional
+            for rel in cmd.bundle_executables(self._bundle, self._executable) + present_optional
         )
         binary = shlex.quote(self._binary)
         await self.exec_as_root(

@@ -575,18 +575,23 @@ the release's `SHA256SUMS`, extracts only regular files and directories into
 `<state root>/bench/bundles/` and validates the release layout. A development
 build (`X.Y.Z-dev`) has no published unit: when that executable lives in a
 checkout (or `--source <checkout>` names one), setup downloads the newest
-release the same way and cross-compiles this checkout's executable over it:
+release the same way and cross-compiles this checkout's headless runner over it:
 
 ```sh
-zig build install -Drelease-layout=true -Doptimize=ReleaseSafe \
+zig build runner -Drelease-layout=true -Doptimize=ReleaseSafe \
   -Dtarget=x86_64-linux-gnu.2.31 -Dlean-kernels=off \
-  -Dformal-kernel-sha256=<release kernel> -Dproject-kernel-sha256=<release kernel> \
+  $(python3 scripts/kernel_pins.py <copy of the release unit>) \
   --prefix <copy of the release unit>
 ```
 
 The Lean kernels are only built natively in CI, so the overlay keeps the
 release's kernels and pins their digests; its `manifest.json` is the base
-release's. `--bundle-version X.Y.Z` picks a published unit instead, and
+release's. The checkout's own `scripts/kernel_pins.py` names the kernels it
+needs: `metacodes-lean-kernel` since metacodes #1715, `metacodes-formal-kernel`
+and `metacodes-project-kernel` before. Setup takes the newest AgentCore
+release that has them. When none does, as for a checkout newer than the last
+release, it stops and points to `metacodes-bench build --ref`, which builds the
+kernels too. `--bundle-version X.Y.Z` picks a published unit instead, and
 `metacodes-bench --bundle <dir>` still sets one by hand. `METACODES_RELEASE_BASE`
 points the download at a mirror of the releases page.
 
@@ -636,11 +641,15 @@ ziglang.org's SHA-256, and the Lean toolchain its
 renamed into place only when complete, so an interrupted install is redone.
 Downloads and git transfers are retried. The revision's own build then runs
 with those toolchains mounted read-only and its checkout and caches in a fresh
-temporary directory: `kernels:stage`, the kernel pins, and `release:verify`
-for `x86_64-linux-gnu.2.31`. The container never sees the mirror or its
-remote URL: the host exports the commit and the tags that point at it as a
-`git bundle`, mounted read-only, so a stable version's manifest finds its
-release tag and a token in `source_repo` stays on the host.
+temporary directory: `kernels:stage`, the revision's own
+`scripts/kernel_pins.py`, and then `agentcore:bundle` for
+`x86_64-linux-gnu.2.31`, whose bundle carries the runner and the Lean kernels.
+A commit without metacodes #1361 in its history, whose AgentCore bundle has no
+kernels yet, builds the main unit with `release:verify` instead. The container
+never sees the mirror or its remote URL: the host exports the commit and the
+tags that point at it as a `git bundle`, mounted read-only, so a stable
+version's manifest finds its release tag and a token in `source_repo` stays on
+the host.
 
 The unit is published as `<state root>/bench/bundles/metacodes-git-<commit>-x86_64-linux-gnu/`,
 where the 评测 page offers it as a profile version like any other bundle, but

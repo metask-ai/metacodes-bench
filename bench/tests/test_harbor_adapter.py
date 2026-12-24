@@ -61,6 +61,18 @@ class BundleTest(unittest.TestCase):
         with self.assertRaisesRegex(cmd.BundleError, "vendor/tinykg/tinykg"):
             cmd.check_bundle(bundle)
 
+    def test_a_bundle_carries_the_merged_kernel_or_both_former_ones(self):
+        bundle = _write_bundle(self.tmp / "kernels")
+        merged, (formal, project) = cmd.KERNEL_LAYOUTS
+        self.assertEqual(cmd.bundle_executables(bundle)[-1:], merged)
+        (bundle / merged[0]).unlink()
+        (bundle / formal).write_bytes(b"\x7fELF")
+        with self.assertRaisesRegex(cmd.BundleError, "metacodes-lean-kernel or .*metacodes-project-kernel"):
+            cmd.check_bundle(bundle)
+        (bundle / project).write_bytes(b"\x7fELF")
+        self.assertEqual(cmd.check_bundle(bundle)["target"]["os"], "linux")
+        self.assertEqual(cmd.bundle_executables(bundle)[-2:], (formal, project))
+
     def test_directory_without_manifest_is_refused(self):
         (self.tmp / "bare" / "bin").mkdir(parents=True)
         with self.assertRaisesRegex(cmd.BundleError, "manifest.json"):

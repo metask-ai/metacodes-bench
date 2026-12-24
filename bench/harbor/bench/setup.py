@@ -772,8 +772,12 @@ def published_releases() -> List[str]:
         return list(versions)
 
 
+def agentcore_releases() -> List[str]:
+    return [version for version in published_releases() if is_bench_agentcore_release(version)]
+
+
 def latest_agentcore_release() -> Optional[str]:
-    return next((version for version in published_releases() if is_bench_agentcore_release(version)), None)
+    return next(iter(agentcore_releases()), None)
 
 
 CHECKOUT_MARKER = "packages/runner/src/runner_main.zig"
@@ -810,24 +814,12 @@ def find_zig(s: Setup, checkout):
     raise Manual(f"从源码构建 Linux 发行包需要 Zig {wanted}", f"zig {wanted} （见 build.zig.zon）")
 
 
-def kernel_pins(prefix):
-    pins = []
-    for option, stem in (("formal-kernel-sha256", "metacodes-formal-kernel"),
-                         ("project-kernel-sha256", "metacodes-project-kernel")):
-        path = Path(prefix) / "libexec/metacodes" / stem
-        if not path.is_file():
-            raise Failed("基础发行包缺少 " + stem)
-        pins.append(f"-D{option}={sha256_file(path)}")
-    return pins
-
-
-def latest_release(s: Setup):
+def base_releases(s: Setup) -> List[str]:
     override = s.options.get("base_release")
-    if override:
-        return override
-    agentcore = latest_agentcore_release()
-    if agentcore:
-        return agentcore
+    return [override] if override else agentcore_releases() or [latest_main_release(s)]
+
+
+def latest_main_release(s: Setup):
     s.log("GET " + RELEASE_API)
     try:
         tag = json.loads(fetch(RELEASE_API, timeout=30))["tag_name"]
@@ -838,12 +830,24 @@ def latest_release(s: Setup):
     return tag
 
 
+def overlay_base(s: Setup, checkout, bundles):
+    for version in base_releases(s):
+        base, _ = download_release(s, version, bundles, executable=DEFAULT_EXECUTABLE)
+        done = s.run([sys.executable, str(checkout / "scripts/kernel_pins.py"), str(base)], mutate=True)
+        if done is None:
+            return version, base, ["<kernel_pins.py 输出的内核摘要参数>"]
+        if done.returncode == 0:
+            return version, base, done.stdout.split()
+        s.log(f"{version} 的 Lean 内核不适用于这份源码")
+    raise Failed("没有已发布的发行包带有这份源码需要的 Lean 内核；请把提交推送到源码仓库，"
+                 "再用 metacodes-bench build --ref <提交> 连同内核一起编译")
+
+
 def build_overlay(s: Setup, checkout, bundles):
     """A development binary has no published asset. Cross-compile this
-    checkout's headless runner for Linux on top of the newest verified release
-    unit, whose Lean kernels (built natively in CI) the runner pins."""
-    base_version = latest_release(s)
-    base, _ = download_release(s, base_version, bundles, executable=DEFAULT_EXECUTABLE)
+    checkout's headless runner for Linux on top of a verified release unit,
+    whose Lean kernels (built natively in CI) the runner pins."""
+    base_version, base, pins = overlay_base(s, checkout, bundles)
     # The checkout is on the workbench's machine, whatever the executor.
     try:
         done = s.run(["git", "-C", str(checkout), "rev-parse", "--short=12", "HEAD"], mutate=False)
@@ -855,12 +859,10 @@ def build_overlay(s: Setup, checkout, bundles):
     zig = find_zig(s, checkout)
     staging = bundles / (final.name + ".staging")
     s.note_action(f"复制基础发行包 {base} 到 {staging}")
-    pins = ["-Dformal-kernel-sha256=<基础发行包 formal kernel 的 SHA-256>", "-Dproject-kernel-sha256=<…>"]
     if not s.dry_run:
         shutil.rmtree(staging, ignore_errors=True)
         shutil.copytree(base, staging)
         (staging / "bin" / "metacodes").unlink(missing_ok=True)
-        pins = kernel_pins(staging)
     argv = [zig, "build", "runner", "-Drelease-layout=true", "-Doptimize=ReleaseSafe", "-Dtarget=" + CROSS_TARGET,
             "-Dlean-kernels=off"] + pins + ["--prefix", str(staging)]
     if s.dry_run:
