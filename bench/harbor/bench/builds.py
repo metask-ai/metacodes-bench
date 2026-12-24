@@ -56,7 +56,7 @@ MIRROR_FRESH_S = 60
 DOCKERFILE = """\
 FROM debian:bookworm-slim
 RUN apt-get update \\
- && apt-get install -y --no-install-recommends bash ca-certificates curl git python3 xz-utils \\
+ && apt-get install -y --no-install-recommends bash binutils ca-certificates curl git python3 xz-utils \\
  && rm -rf /var/lib/apt/lists/*
 """
 
@@ -116,20 +116,23 @@ git fetch -q "$SOURCE" "refs/*:refs/*"
 git checkout -q --detach "$COMMIT"
 """
 
-RELEASE_SCRIPT = r"""
+AGENTCORE_SHIPS_KERNELS_SINCE = "f76e3073762171ccfa73b264012d3b9016bebf6e"
+
+AGENTCORE_UNIT_SCRIPT = r"""
 export PATH="/opt/zig:/opt/lean/bin:$PATH"
-if [ -f build/agentcore.zig ] && grep -q "formal_kernel_sha256" build/agentcore.zig; then
-  zig build kernels:stage -Dlean-kernels=on -Doptimize=ReleaseSafe --prefix "$work/kernels"
-  pins=$(python3 scripts/kernel_pins.py "$work/kernels")
-  zig build agentcore:bundle -Drelease-layout=true -Dtarget=x86_64-linux-gnu.2.31 -Doptimize=ReleaseSafe -Dlean-kernels=on $pins --prefix "$work/sdk"
-  bundle=$(find "$work/sdk/agentcore" -mindepth 1 -maxdepth 1 -type d | head -n 1)
-  test -n "$bundle"
-  cp -a "$bundle/." /out/
-else
-  zig build kernels:stage -Dlean-kernels=on -Doptimize=ReleaseSafe --prefix /out
-  pins=$(python3 scripts/kernel_pins.py /out)
-  zig build release:verify -Drelease-layout=true -Doptimize=ReleaseSafe --prefix /out $pins -Dtarget=x86_64-linux-gnu.2.31
-fi
+zig build kernels:stage -Dlean-kernels=on -Doptimize=ReleaseSafe --prefix "$work/kernels"
+pins=$(python3 scripts/kernel_pins.py "$work/kernels")
+zig build agentcore:bundle -Drelease-layout=true -Dtarget=x86_64-linux-gnu.2.31 -Doptimize=ReleaseSafe -Dlean-kernels=on $pins --prefix "$work/sdk"
+bundle=$(find "$work/sdk/agentcore" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+test -n "$bundle"
+cp -a "$bundle/." /out/
+"""
+
+CLI_UNIT_SCRIPT = r"""
+export PATH="/opt/zig:/opt/lean/bin:$PATH"
+zig build kernels:stage -Dlean-kernels=on -Doptimize=ReleaseSafe --prefix /out
+pins=$(python3 scripts/kernel_pins.py /out)
+zig build release:verify -Drelease-layout=true -Doptimize=ReleaseSafe --prefix /out $pins -Dtarget=x86_64-linux-gnu.2.31
 """
 
 
@@ -407,6 +410,11 @@ def source_bundle(mirror, commit, path):
     return path
 
 
+def release_script(mirror, commit):
+    code, _ = _git("merge-base", "--is-ancestor", AGENTCORE_SHIPS_KERNELS_SINCE, commit, cwd=mirror)
+    return AGENTCORE_UNIT_SCRIPT if code == 0 else CLI_UNIT_SCRIPT
+
+
 def toolchain_versions(mirror, commit):
     _, zon = _git("show", commit + ":build.zig.zon", cwd=mirror)
     match = re.search(r'minimum_zig_version\s*=\s*"([^"]*)"', zon)
@@ -471,7 +479,7 @@ def _build(ref, bench_dir, cache_dir, repo, cancelled):
                 "-v", f"{toolchains / 'zig' / zig}:/opt/zig:ro",
                 "-v", f"{toolchains / 'lean' / lean_dir}:/opt/lean:ro",
                 "-e", "SOURCE=/source.bundle", "-e", "COMMIT=" + commit]
-        if _run(argv + [image(), "bash", "-c", CHECKOUT_SCRIPT + RELEASE_SCRIPT], cancelled, name=name)[0]:
+        if _run(argv + [image(), "bash", "-c", CHECKOUT_SCRIPT + release_script(mirror, commit)], cancelled, name=name)[0]:
             raise BuildError(f"git 版本 {ref}（{commit[:12]}）编译失败，详见上方日志")
         try:
             manifest = check_bundle(out, resolve_executable())

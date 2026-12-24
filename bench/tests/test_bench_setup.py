@@ -36,7 +36,7 @@ from unittest.mock import MagicMock, Mock, call, patch
 
 import bench
 from bench.harbor import cli, live_concurrency
-from bench.harbor.command import BUNDLE_EXECUTABLES, check_bundle
+from bench.harbor.command import BUNDLE_EXECUTABLES, KERNEL_LAYOUTS, check_bundle
 from bench.harbor.bench import data, executors, remote, setup, worker
 from bench.harbor.bench import node as node_protocol
 from bench import workbuddy
@@ -327,11 +327,31 @@ SYSTEM_TOOLS = ("sh", "env", "mkdir", "tar", "cp", "chmod", "rm", "mv", "mktemp"
 LOWEST_EPHEMERAL_PORT = 32768
 
 
-def release_fixture(root, version="9.9.9", corrupt=False):
+MERGED_KERNEL, FORMER_KERNELS = KERNEL_LAYOUTS
+KERNEL_PINS = """\
+import hashlib, pathlib, sys
+for option, rel in {kernels!r}:
+    path = pathlib.Path(sys.argv[1]) / rel
+    if not path.is_file():
+        sys.exit(f"kernel_pins: {{path}} is missing")
+    print(f"-D{{option}}={{hashlib.sha256(path.read_bytes()).hexdigest()}}")
+"""
+
+
+def kernel_pins_script(kernels):
+    return KERNEL_PINS.format(kernels=[(Path(rel).name.removeprefix("metacodes-") + "-sha256", rel) for rel in kernels])
+
+
+def kernel_pins(kernels):
+    return [f"-D{Path(rel).name.removeprefix('metacodes-')}-sha256={hashlib.sha256(b'release ' + rel.encode()).hexdigest()}"
+            for rel in kernels]
+
+
+def release_fixture(root, version="9.9.9", corrupt=False, kernels=MERGED_KERNEL):
     """A release directory laid out like GitHub's download URLs."""
     name = setup.release_name(version)
     unit = root / "unit" / name
-    for file in BUNDLE_EXECUTABLES:
+    for file in [rel for rel in BUNDLE_EXECUTABLES if rel not in MERGED_KERNEL] + list(kernels):
         path = unit / file
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"release " + file.encode())
@@ -655,26 +675,63 @@ class LocalSetupTest(SetupFixture):
             found = setup.find_checkout(types.SimpleNamespace(options={"source": str(checkout)}, cfg={}))
             self.assertEqual(found, checkout.resolve())
 
-    def test_development_binary_cross_compiles_on_the_verified_release(self):
+    def development_checkout(self, kernels):
         checkout = self.root / "checkout"
         (checkout / setup.CHECKOUT_MARKER).parent.mkdir(parents=True)
         (checkout / "build.zig").write_text("")
         (checkout / "build.zig.zon").write_text('.{ .minimum_zig_version = "0.16.0" }')
         (checkout / setup.CHECKOUT_MARKER).write_text("")
+        (checkout / "scripts").mkdir()
+        (checkout / "scripts/kernel_pins.py").write_text(kernel_pins_script(kernels))
         cfg = self.cfg()
         cfg["metacodes"]["version"] = "9.9.10-dev"
         atomic_json(self.config, cfg)
+        return checkout
+
+    def serve_agentcore_releases(self, releases):
+        site = self.root / "agentcore-releases"
+        for version, kernels in releases.items():
+            http, _ = release_fixture(site, version=version, kernels=kernels)
+            self.addCleanup(http.server_close)
+            self.addCleanup(http.shutdown)
+        (site / "site/releases.json").write_text(json.dumps([
+            {"tag_name": version, "assets": [{"name": setup.release_name(version) + ".tar.gz"}]} for version in releases]))
+        base = f"http://127.0.0.1:{http.server_port}"
+        env = patch.dict(os.environ, {"METACODES_RELEASES_API": base + "/releases.json", "METACODES_RELEASE_BASE": base})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def overlay_build(self):
+        return next((c[1] for c in self.calls("zig") if c[1][:2] == ["build", "runner"]), None)
+
+    def test_development_binary_cross_compiles_on_the_verified_release(self):
+        checkout = self.development_checkout(MERGED_KERNEL)
         progress = setup.run_setup(self.config, options={"source": str(checkout), "base_release": "9.9.9"})
         self.assertEqual(self.step(progress, "bundle")["status"], "done", self.step(progress, "bundle"))
-        build = next(c[1] for c in self.calls("zig") if c[1][:2] == ["build", "runner"])
+        build = self.overlay_build()
         self.assertIn("-Dtarget=x86_64-linux-gnu.2.31", build)
-        kernel = hashlib.sha256(b"release libexec/metacodes/metacodes-formal-kernel").hexdigest()
-        self.assertIn("-Dformal-kernel-sha256=" + kernel, build)
+        self.assertEqual([arg for arg in build if "kernel-sha256" in arg], kernel_pins(MERGED_KERNEL))
         bundle = Path(self.cfg()["bundle"])
         self.assertTrue(bundle.name.startswith("metacodes-dev-") and bundle.name.endswith("-x86_64-linux-gnu"))
         self.assertEqual((bundle / "bin/metacodes-runner").read_text(), "cross-compiled overlay")
         self.assertFalse((bundle / "bin/metacodes").exists())
         self.assertEqual(self.cfg()["bundle_source"]["base_release"], "9.9.9")
+
+    def test_development_binary_uses_the_newest_release_with_its_own_kernels(self):
+        self.serve_agentcore_releases({"agentcore-v0.24.0": MERGED_KERNEL, "agentcore-v0.23.0": FORMER_KERNELS})
+        checkout = self.development_checkout(FORMER_KERNELS)
+        progress = setup.run_setup(self.config, options={"source": str(checkout)})
+        self.assertEqual(self.step(progress, "bundle")["status"], "done", self.step(progress, "bundle"))
+        self.assertEqual(self.cfg()["bundle_source"]["base_release"], "agentcore-v0.23.0")
+        self.assertEqual([arg for arg in self.overlay_build() if "kernel-sha256" in arg], kernel_pins(FORMER_KERNELS))
+
+    def test_development_binary_without_a_matching_release_points_to_the_git_build(self):
+        self.serve_agentcore_releases({"agentcore-v0.23.0": FORMER_KERNELS})
+        checkout = self.development_checkout(MERGED_KERNEL)
+        bundle = self.step(setup.run_setup(self.config, options={"source": str(checkout)}), "bundle")
+        self.assertEqual(bundle["status"], "failed", bundle)
+        self.assertIn("metacodes-bench build --ref", bundle["detail"])
+        self.assertIsNone(self.overlay_build())
 
     def test_agentcore_release_tag_downloads_and_verifies_bundle(self):
         agentcore_release, digest = release_fixture(self.root / "agentcore", version="agentcore-v9.9.9")
@@ -713,8 +770,8 @@ class LocalSetupTest(SetupFixture):
         with patch.dict(os.environ, {"METACODES_RELEASES_API": base + "/releases.json",
                                      "METACODES_RELEASE_BASE": base}):
             self.assertEqual(setup.published_releases(), ["agentcore-v0.21.2", "0.18.1"])
-            self.assertEqual(setup.latest_release(types.SimpleNamespace(options={}, log=lambda _text: None)),
-                             "agentcore-v0.21.2")
+            self.assertEqual(setup.base_releases(types.SimpleNamespace(options={}, log=lambda _text: None)),
+                             ["agentcore-v0.21.2"])
             progress = setup.run_setup(self.config)
         self.assertEqual(self.step(progress, "bundle")["status"], "done", self.step(progress, "bundle"))
         cfg = self.cfg()
