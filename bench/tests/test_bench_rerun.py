@@ -24,7 +24,7 @@ from bench.harbor.bench import builds, data, rerun
 from bench.harbor.bench.runner import RunManager, atomic_json
 from bench.harbor.bench.workbench import Workbench
 from bench.harbor.viewer import server
-from bench.tests.test_bench_workbench import fixture, offline_hugging_face, stop_profiles_and_workers
+from bench.tests.test_bench_workbench import POSIX, fixture, offline_hugging_face, stop_profiles_and_workers
 
 REPO = 'https://example.com/fork.git'
 
@@ -210,6 +210,7 @@ class ComparisonTest(unittest.TestCase):
         self.assertTrue(any('模型不同' in note for note in value['notes']))
 
 
+@unittest.skipUnless(POSIX, 'fake executable and worker signal test are POSIX')
 class ChangeRerunTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
