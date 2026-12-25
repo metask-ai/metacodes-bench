@@ -121,6 +121,10 @@ def main(config, batch):
             failures = execute(store, root, plan, progress, started)
         finally:
             store.close()
+        if plan.get("recheck"):
+            from bench.harbor.fa import recheck
+
+            recheck.refresh_after_batch(config, plan["recheck"])
         if failures:
             state["error"] = f"{len(failures)} 个作业归因未完成，请检查批次日志后重试"
         state.update(running=False, stage="分析结束")

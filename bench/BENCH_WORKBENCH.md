@@ -2025,6 +2025,31 @@ discovery uses the same engine on one job, preferring mixed outcomes, then runs
 the resulting detectors locally on the remaining eligible jobs. This can also
 run after classification.
 
+After a change, the tasks that failed are rerun in a new job. **重跑复核** on the
+AutoFA page compares that rerun with its baseline job task by task: passes out
+of scored attempts on each side, the failure codes on each side with their
+counts, and each failed trial's rationale. The baseline is the `baseline_job`
+of the rerun's job record, or the job named in the dialog. A task's status
+comes from those counts and codes alone: 重跑全部通过, 重跑部分通过, or still
+failing with the same codes, some of the same codes, or different codes. Codes
+are compared as sets, because the two jobs may have different numbers of
+attempts; the counts per code are shown beside them. The codes compared are
+the ones the matrix shows, so a person's decision replaces the model's. A failure that has no diagnosis yet, or that the reviewer abstained
+on, is shown as 未归因 or 分析器弃权 and is never counted as a code; a task with an
+undiagnosed failure on either side reads 有失败未归因 until it is classified.
+Trials Bench could not score are listed but are no attempt. A rerun is a few
+attempts per task, so the table gives counts and no rates, and the same code
+does not mean the same cause: read the two rationales. The dialog's button
+classifies the rerun's undiagnosed failures of the compared tasks (and the
+baseline's, when ticked) as one batch, against the reference traces the
+baseline's diagnosis used. `metacodes-bench fa recheck --job RERUN
+[--baseline BASE] [--task T]... [--run [--fill-baseline] [--harness H]]
+[--json] [--full]` prints the same comparison and, with `--run`, classifies
+first. Either way the comparison is saved as
+`fa/rechecks/<rerun>/<baseline>.json`, and saved again when the batch ends.
+A rerun is not classified on its own when it finishes: analysis spends
+subscription quota and one batch runs at a time, so a person starts it.
+
 While a batch runs, the page shows how many of its pending failures have a
 diagnosis (**已完成 12/76 条归因**) and lists each one under **本次归因结果** within
 seconds of the engine finishing it; the matrix updates with it. Discovery has no

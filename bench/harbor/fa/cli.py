@@ -30,6 +30,16 @@ def build_parser() -> argparse.ArgumentParser:
     classify = commands.choices["classify"]
     classify.set_defaults(limit=20)
     classify.add_argument("--resume", metavar="ANALYSIS_ID", help="续跑这次归因，已出结果的 trial 不再重跑")
+    recheck = commands.add_parser("recheck", help="把重跑作业的失败归因与基线作业的逐题对比")
+    recheck.add_argument("--job", required=True, help="重跑作业")
+    recheck.add_argument("--baseline", help="基线作业；省略时取重跑作业记录里的 baseline_job")
+    recheck.add_argument("--task", action="append", default=[], help="只比较这些题；省略时比较重跑作业的全部题目")
+    recheck.add_argument("--run", action="store_true", help="先归因重跑里还没有归因的失败 trial（消耗订阅额度）")
+    recheck.add_argument("--fill-baseline", action="store_true", help="--run 时同时归因基线里还没有归因的失败 trial")
+    recheck.add_argument("--harness", choices=runner.HARNESSES, default="claude")
+    recheck.add_argument("--json", action="store_true", help="输出完整的比较结果 JSON")
+    recheck.add_argument("--full", action="store_true", help="输出完整的归因说明，不截断")
+    recheck.add_argument("--state-dir", type=Path)
     preflight = commands.add_parser("preflight", help="用 AutoFA 的作弊规则初筛（不调用模型），检验轨迹能否被完整解析")
     source = preflight.add_mutually_exclusive_group(required=True)
     source.add_argument("--job", help="从评测数据库导出这个作业再初筛")
@@ -102,6 +112,9 @@ def main(argv: Sequence[str]) -> int:
         if args.command == "classify":
             from bench.harbor.fa import classify
             return classify.run(args, *workbench(args.state_dir))
+        if args.command == "recheck":
+            from bench.harbor.fa import recheck
+            return recheck.run(args, *workbench(args.state_dir))
         from bench.harbor.fa import discover
         command = discover.discover if args.command == "discover" else discover.detect
         return command(args, *workbench(args.state_dir))
