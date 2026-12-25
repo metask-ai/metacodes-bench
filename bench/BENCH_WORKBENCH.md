@@ -2516,6 +2516,66 @@ optionally migrating and verifying the current data first (the same copy as
 and takes effect immediately; switching is refused while a run or a profile's queue
 is active.
 
+### Rerunning tasks with a change
+
+The tuning loop is: run a round, analyse the tasks metacodes failed, change
+metacodes, run the same tasks again with the change, compare. The reruns
+above (重新运行, 重跑无效的题, 自动重跑) stay on their profile, so they run the
+profile's frozen bundle and features again: right for invalid attempts, but
+they measure no change. A **change rerun** takes tasks of a finished job (the
+baseline) and queues them on the profile of another build and/or other
+features:
+
+```sh
+metacodes-bench build --ref 89b90e0cab36                    # a bundle that contains the change
+metacodes-bench rerun --job bench-…-eed9f5 --build 89b90e0cab36
+metacodes-bench rerun --job bench-…-eed9f5 --build newest --targets targets.txt
+metacodes-bench rerun --job bench-…-eed9f5 --add-feature execute_code --task distributed-dedup
+metacodes-bench compare --job bench-…-<new job>             # per task, beside the baseline
+```
+
+`POST /api/job/rerun-change` (换版本重跑 on the job page) takes:
+
+| Field | Meaning |
+|---|---|
+| `baseline` | the baseline job (required) |
+| `build` | the bundle to run: an id the page lists, a commit prefix of at least 7 hex digits, or `newest` (the bundle `bench build` made last). Omitted: the configured bundle. Nothing is built here; a commit without a bundle is refused with the `bench build --ref` to run first |
+| `features` | the advanced features, replacing the baseline's. Omitted: the baseline's |
+| `add_features` | features switched on in addition (a preview switch behind which the change sits) |
+| `tasks` / `targets` / `select` | at most one. `tasks`: task names. `targets`: a target list (below). `select`: by the baseline's results, `failed` (default: tasks with a valid attempt that did not pass), `unsolved` (valid attempts, none passed) or `all`. Tasks with only invalid attempts are left to 重跑无效的题 |
+| `attempts`, `executor`, `start_at` | default to the baseline's attempts and executor |
+
+Suite and model are the baseline's. The request is refused when the bundle it
+resolves to (by content digest) and the features are both the baseline's:
+that rerun would measure nothing. The queued item and every job it launches
+carry `baseline_job`, the baseline's name; a later plain rerun of that item
+keeps it.
+
+A target list is the block a metacodes PR declares its targets in, one line
+per suite; the rerun takes the line of the baseline's suite:
+
+```text
+targets:
+  terminal-bench-4.1: distributed-dedup, heat-pump-warranty
+  swe-bench-pro: some-task          # other suites are ignored for this baseline
+```
+
+Names are separated by commas or spaces; `targets:`, list bullets, blank lines
+and `#` comments are ignored; a line without `<suite>:` names tasks of the
+baseline's suite.
+
+`GET /api/job/compare?name=<job>` (`&baseline=<job>` to compare with a job
+other than the recorded `baseline_job`; the job page shows it under 改动重跑)
+returns, for both sides, the build (`label`, `commit`, `digest`) and features
+each ran, and per task of the rerun the attempt counts of each side: `trials`,
+`valid`, `passed`, `invalid`, `running`. `totals` sums the tasks both sides
+have results for. It gives counts (`1/2 → 3/4`, passed over valid attempts)
+and no rates or verdicts: with a few attempts per task a difference on one
+task may be run-to-run variation. `same_build` and `same_features` say whether
+the two sides differ at all; when neither does, the first note says so. The
+comparison is job against job: attempts of an earlier job of the same queue
+item (an invalid-task rerun) are not merged in.
+
 ### Public leaderboards
 
 The 榜单 page (`#/leaderboard/<suite>`, `GET /api/leaderboard?suite=<id>`)

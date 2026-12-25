@@ -37,7 +37,7 @@ from bench.harbor import live_concurrency, suites
 from bench.harbor.command import (ADVANCED_FEATURES, DEFAULT_EXECUTABLE, bundle_version, check_bundle, checked_executable,
                                     checked_harness, default_settings, harness_view, resolve_executable)
 from bench.harbor.store.ingest import PROFILES_DIR
-from bench.harbor.bench import builds, data, egress_guard, executors, results, schedule, setup
+from bench.harbor.bench import builds, data, egress_guard, executors, rerun, results, schedule, setup
 from bench.harbor.bench.runner import (ACTIVE, DEFAULT_CONCURRENCY, DEFAULT_FEATURES, ExecutorUnreachable, atomic_json,
                                               chosen_features, now, settings)
 
@@ -429,6 +429,66 @@ class ProfileManager:
         self._notify()
         self.wake()
         return {"submission": submission, "profiles": records}
+
+    def queue_change_rerun(self, baseline: Dict[str, Any], tasks: List[str], *, build: Any = None,
+                           features: Any = None, add_features: Any = None, attempts: Any = None,
+                           executor: Any = None, start_at: Any = None) -> Dict[str, Any]:
+        """Queue some tasks of a finished job (the baseline) on the profile
+        of another build and/or other features, so the same tasks run with a
+        change. The queued item names the baseline (`baseline_job`), and so
+        does every job it launches. Suite, model, executor and attempts are
+        the baseline's unless given; the build is the configured bundle
+        unless `build` names one; the features are the baseline's unless
+        `features` replaces them, plus `add_features`. A rerun whose bundle
+        and features are the baseline's is refused: it measures no change."""
+        if baseline.get("harness") or not isinstance(baseline.get("metacodes"), dict):
+            raise ValueError("只有 metacodes 的作业可以换版本重跑")
+        if not baseline.get("suite") or not baseline.get("model"):
+            raise ValueError("基线作业的记录里没有评测集或模型，不能换版本重跑")
+        side = rerun.build_side(baseline)
+        wanted = list(baseline.get("features") or []) if features is None else features
+        if add_features is not None:
+            if not isinstance(wanted, list) or not isinstance(add_features, list):
+                raise ValueError("features 和 add_features 必须是高级功能名称的列表")
+            wanted = wanted + [name for name in add_features if name not in wanted]
+        try:
+            chosen_features(wanted)
+        except ValueError as exc:
+            if features is None:
+                raise ValueError(f"基线作业的高级功能现在不可用（{exc}），请用 features 写明这次要开的高级功能") from None
+            raise
+        request: Dict[str, Any] = {"features": wanted}
+        if build is not None:
+            cfg = settings(self.runs.config_path)
+            request["bundle"] = rerun.pick_build(
+                bundle_choices(cfg, self.runs.config_path, executable=resolve_executable()), build)["id"]
+        start = schedule.parse_start_at(start_at)
+        target = self.target(request)
+        choice = target["choice"]
+        digest = frozen_digest(Path(choice["path"]))
+        problem = rerun.identical_problem(side, digest, choice["executable"], target["features"], choice.get("label"))
+        if problem:
+            raise ValueError(problem)
+        run_request = {"suite": baseline["suite"], "model": baseline["model"], "tasks": list(tasks),
+                       "attempts": baseline.get("attempts", 1) if attempts is None else attempts}
+        if baseline.get("max_tokens") is not None:
+            run_request["max_tokens"] = baseline["max_tokens"]
+        suite_name = suites.resolved(suites.get(baseline["suite"])).name
+        planned = self.planned(target, run_request, executor if executor is not None else baseline.get("executor"),
+                               suite_name)
+        planned[rerun.BASELINE_FIELD] = baseline["name"]
+        record = self.append(target, None, [planned], start_at=start)
+        item = record["items"][-1]
+        warnings = []
+        if not side["metacodes"].get("digest"):
+            warnings.append("基线作业的记录没有发行包 digest，无法确认这次的 metacodes 版本和基线不同")
+        return {"record": record, "item": item, "warnings": warnings,
+                "rerun": {"metacodes": {"label": record["metacodes"].get("label"),
+                                        "commit": record["metacodes"].get("commit"),
+                                        "digest": record["metacodes"].get("digest"),
+                                        "executable": record["metacodes"].get("executable")},
+                          "features": list(record.get("features") or [])},
+                "baseline": side}
 
     def plan(self, target, request, items, models) -> List[Dict[str, Any]]:
         seen, planned = set(), []
@@ -1510,7 +1570,7 @@ class ProfileManager:
                 request["features"] = features
             launched = self.runs.launch(request, frozen=record.get("metacodes"), harness=record.get("harness"),
                                         profile=record["id"], profile_item=item.get("index"),
-                                        pinned=item.get("route"))
+                                        pinned=item.get("route"), baseline_job=item.get(rerun.BASELINE_FIELD))
             attach_launched_run(record, item, launched, concurrency)
             self.save(record)
             return "running"

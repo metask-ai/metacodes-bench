@@ -53,7 +53,8 @@ SECURITY_HEADERS = (
 
 
 # A profile run lists task names for every dataset; other bodies are small.
-POST_LIMITS = {"/api/profiles/run": 512 * 1024, "/api/fa/start": 512 * 1024, "/api/fa/translate": 64 * 1024}
+POST_LIMITS = {"/api/profiles/run": 512 * 1024, "/api/fa/start": 512 * 1024, "/api/fa/translate": 64 * 1024,
+               "/api/job/rerun-change": 128 * 1024}
 POST_LIMIT = 16384
 CHANGE_PING_S = 15.0
 
@@ -175,6 +176,8 @@ def make_handler(workbench: Workbench, public_url=None):
                     self.send_json(workbench.set_schedule(payload))
                 elif path == "/api/profile/rerun-invalid" and isinstance(payload, dict):
                     self.send_json(workbench.rerun_invalid(payload.get("id"), payload.get("model")))
+                elif path == "/api/job/rerun-change":
+                    self.send_json(workbench.rerun_with_change(payload), 202)
                 elif path == "/api/auto-rerun" and isinstance(payload, dict):
                     self.send_json(workbench.set_global_auto_rerun(payload.get("enabled")))
                 elif path == "/api/profile/auto-rerun" and isinstance(payload, dict):
@@ -321,6 +324,12 @@ def make_handler(workbench: Workbench, public_url=None):
                 self.send_json({**value, "can_run": self.authorized()})
             elif path == "/api/job":
                 self.send_found(workbench.job(query.get("name", ""), price=query.get("price")), "no such job")
+            elif path == "/api/job/compare":
+                try:
+                    self.send_found(workbench.job_comparison(query.get("name", ""), query.get("baseline") or None),
+                                    "no such job")
+                except ValueError as exc:
+                    self.send_json({"error": str(exc)}, 400)
             elif path == "/api/fa/matrix":
                 try:
                     self.send_json(workbench.fa_board.matrix(query.get("suite"), query.get("model"), query))

@@ -17,6 +17,7 @@ from bench.harbor import suites
 from bench.harbor.command import HARNESSES, harness_view
 from bench.harbor.suites import artificial_analysis, leaderboards
 from bench.harbor.bench import fa_board
+from bench.harbor.bench import rerun as change_rerun
 from bench.harbor.bench import builds, data, datasets, executors, monitor, prices, primary_scores, results, schedule, trace_analysis, triage
 from bench.harbor.bench.harness_versions import HarnessVersions
 from bench.harbor.bench.profiles import (
@@ -1765,6 +1766,13 @@ class Workbench:
             for repriced in [_reprice_view(base, run, entry["id"], openrouter_models)]
         }
         by_id, by_job = _profile_lookup(self.profile_records())
+        # A change rerun names its baseline; a baseline lists its change
+        # reruns. Present only when there is something to name.
+        change = {change_rerun.BASELINE_FIELD: (run or {}).get(change_rerun.BASELINE_FIELD),
+                  "features": list((run or {}).get("features") or []),
+                  "change_reruns": sorted(r["name"] for r in receipts.values()
+                                          if r.get(change_rerun.BASELINE_FIELD) == name)}
+        view.update((key, value) for key, value in change.items() if value)
         fa_list = self.fa_analyses(name)["analyses"]
         if fa_list:
             view["fa_analyses"] = fa_list
@@ -2248,6 +2256,83 @@ class Workbench:
             self.profiles.save(record)
         self.profiles.wake()
         return public_profile(record)
+
+    def _baseline_run(self, name, receipts=None):
+        if not isinstance(name, str) or not data.NAME.fullmatch(name):
+            raise ValueError("基线作业名无效")
+        run = (self.result_records() if receipts is None else receipts).get(name)
+        if run is None:
+            raise ValueError(f"作业 {name} 不存在")
+        return run
+
+    def rerun_with_change(self, request) -> Dict[str, Any]:
+        """Queue tasks of a baseline job on another metacodes build and/or
+        other features (see `bench.harbor.bench.rerun`). The tasks are the
+        named ones (`tasks`, or the baseline suite's entry of a `targets`
+        list), else those the baseline did not pass (`select`)."""
+        if not self.manager:
+            raise ValueError(READ_ONLY)
+        allowed = {"baseline", "build", "features", "add_features", "tasks", "targets", "select", "attempts",
+                   "executor", "start_at"}
+        if not isinstance(request, dict) or set(request) - allowed or "baseline" not in request:
+            raise ValueError("换版本重跑只接受 baseline（必填）、build、features、add_features、tasks、targets、select、"
+                             "attempts、executor、start_at")
+        if sum(key in request for key in ("tasks", "targets", "select")) > 1:
+            raise ValueError("tasks、targets、select 只能给一个")
+        self.library.maybe_sync()
+        receipts = self.result_records()
+        baseline = self._baseline_run(request["baseline"], receipts)
+        known = list(baseline.get("tasks") or [])
+        if "tasks" in request:
+            tasks = change_rerun.checked_tasks(request["tasks"])
+        elif "targets" in request:
+            tasks = change_rerun.target_tasks(request["targets"], baseline.get("suite") or "")
+        else:
+            if baseline.get("status") in ACTIVE:
+                raise ValueError("基线作业还在运行，等它结束后再按结果选题，或用 tasks / targets 写明要重跑的题")
+            view = self.job_view(baseline["name"], runs=receipts, aggregate=True)
+            if view is None:
+                raise ValueError("读不到基线作业的结果，请用 tasks / targets 写明要重跑的题")
+            select = request.get("select", change_rerun.SELECT_FAILED)
+            tasks = change_rerun.select_tasks(known, change_rerun.task_counts(view), select)
+            if not tasks:
+                raise ValueError(f"基线作业里没有符合条件的题（{change_rerun.SELECTIONS[select]}）")
+        queued = self.profiles.queue_change_rerun(
+            baseline, tasks, build=request.get("build"), features=request.get("features"),
+            add_features=request.get("add_features"), attempts=request.get("attempts"),
+            executor=request.get("executor"), start_at=request.get("start_at"))
+        record, item = queued["record"], queued["item"]
+        not_in_baseline = [task for task in item["tasks"] if task not in known]
+        warnings = list(queued["warnings"])
+        if not_in_baseline:
+            warnings.append(f"{len(not_in_baseline)} 道题不在基线作业里，重跑后没有基线可比：" + "、".join(not_in_baseline[:10]))
+        return {"profile": record["id"], "item_index": item["index"], "url": record["url"],
+                change_rerun.BASELINE_FIELD: baseline["name"], "suite": item["suite"], "model": item["model"],
+                "executor": item["executor"], "attempts": item["attempts"], "tasks": list(item["tasks"]),
+                "not_in_baseline": not_in_baseline, "baseline": queued["baseline"], "rerun": queued["rerun"],
+                "warnings": warnings}
+
+    def job_comparison(self, name, baseline=None) -> Optional[Dict[str, Any]]:
+        """A job beside its baseline, per task (counts only). The baseline is
+        the one its record names (`baseline_job`) unless another is given."""
+        if not isinstance(name, str) or not data.NAME.fullmatch(name):
+            return None
+        self.library.maybe_sync()
+        receipts = self.result_records()
+        run = receipts.get(name)
+        if run is None:
+            return None
+        recorded = run.get(change_rerun.BASELINE_FIELD)
+        wanted = baseline or recorded
+        if not wanted:
+            raise ValueError(f"作业 {name} 没有记录基线作业，请用 baseline 指定和哪个作业对比")
+        before = self._baseline_run(wanted, receipts)
+        if before["name"] == name:
+            raise ValueError("不能和自己对比")
+        if before.get("suite") != run.get("suite"):
+            raise ValueError("两个作业不是同一个评测集，不能逐题对比")
+        views = [self.job_view(job, runs=receipts, aggregate=True) for job in (before["name"], name)]
+        return change_rerun.comparison(before, views[0], run, views[1], linked=bool(recorded) and recorded == wanted)
 
     def set_global_auto_rerun(self, enabled):
         if not self.manager:
