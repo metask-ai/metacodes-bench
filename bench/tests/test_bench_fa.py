@@ -141,6 +141,91 @@ class FaBoardTest(unittest.TestCase):
         self.assertEqual(priority(failing, flaky, flaky, failing), "P2")
         self.assertEqual(priority((*stable, "invalid", "running"), failing, failing, failing), "P3")
 
+    def test_tuning_queue_is_the_tasks_metacodes_never_passed_and_a_peer_did(self):
+        stable, flaky, failing = ("pass", "pass"), ("pass", "fail"), ("timeout", "partial")
+        results = {  # task: MetaCodes, then the three peers
+            "peer-stable": (failing, stable, failing, failing),
+            "peer-once": (failing, failing, (*failing, "invalid"), flaky),
+            "nobody": (failing, failing, failing, ("fail", "invalid")),
+            "ours-flaky": (flaky, stable, stable, stable),
+            "ours-stable": (stable, failing, failing, failing),
+            "peer-unrun": (failing, stable, stable, ("invalid", "running")),
+        }
+        grades, incomplete = fa_board.grade_tasks([
+            {"task": task, "agent": agent, "status": status}
+            for task, (metacodes, *peers) in results.items()
+            for agent, statuses in zip(fa_board.AGENTS, (*peers, metacodes)) for status in statuses])
+        self.assertEqual({task: (grade["group"], grade["peer"]) for task, grade in grades.items()}, {
+            "peer-stable": ("others_pass", "others_pass"), "peer-once": ("others_pass", "others_pass"),
+            "nobody": ("none_pass", "none_pass"), "ours-flaky": ("flaky", "others_pass"),
+            "ours-stable": ("stable", "none_pass")})
+        self.assertEqual(fa_board.tuning_queue(grades), ["peer-once", "peer-stable"])
+        self.assertEqual(incomplete, {"peer-unrun": ["pi"]})
+        self.assertEqual(fa_board.QUEUE_GROUP, "others_pass")
+        self.assertIn(fa_board.QUEUE_GROUP, [kind for kind, _, _ in triage.GROUPS])
+
+    def test_peer_status_separates_a_passing_peer_from_none_and_from_no_data(self):
+        self.assertEqual(fa_board.peer_status(["fail", "pass", "invalid"]), "others_pass")
+        self.assertEqual(fa_board.peer_status(["fail", "timeout", "partial"]), "none_pass")
+        self.assertEqual(fa_board.peer_status(["invalid", "running"]), "no_data")
+        self.assertEqual(fa_board.peer_status([]), "no_data")
+
+    def failing_board(self):
+        """MetaCodes fails `t` (a peer passed it) and `nobody` (no agent passed it)."""
+        self.views["metacodes"]["rows"][0].update(status="fail")
+        for agent in fa_board.AGENTS:
+            self.views[agent]["rows"].append(run("nobody", "fail", 1))
+        self.wb.fa_analysis.return_value = {"classifications": [], "detectors": []}
+        return self.board.matrix()
+
+    def test_board_marks_the_tuning_queue_and_keeps_tasks_nobody_passed(self):
+        board = self.failing_board()
+        self.assertEqual(board["queue"], ["t"])
+        self.assertEqual({task: (grade["group"], grade["peer"]) for task, grade in board["grades"].items()},
+                         {"t": ("others_pass", "others_pass"), "nobody": ("none_pass", "none_pass")})
+        self.assertEqual({r["task"] for r in board["trials"] if r["agent"] == "metacodes" and r["code"] == "wait"},
+                         {"t", "nobody"})
+
+    @unittest.skipUnless(POSIX, "AutoFA 依赖 fcntl")
+    @mock.patch("bench.harbor.bench.fa_board.subprocess.Popen")
+    @mock.patch("bench.harbor.bench.fa_board.engine_problem", return_value="")
+    def test_batch_limited_to_the_tuning_queue_classifies_only_its_tasks(self, _, popen):
+        popen.return_value.poll.return_value = None
+        self.failing_board()
+        request = {"jobs": {"metacodes": ["t__1", "nobody__1"]}, "harness": "claude", "discover": True}
+        state = self.board.start({**request, "queue_only": True})
+        self.assertEqual((state["total"], state["queue_only"]), (1, True))
+        plan = fa_board.read(self.root / "fa" / "batches" / state["id"] / "plan.json")
+        self.assertEqual([(r["task"], r["code"], r["queue"], r["peer"]) for r in plan["jobs"]["metacodes"]],
+                         [("t", "wait", True, "others_pass"), ("nobody", "wait", False, "none_pass")])
+        self.assertEqual([r["task"] for r in fa_board.classified(plan, plan["jobs"]["metacodes"])], ["t"])
+        self.assertEqual([r["task"] for r in fa_board.classified({**plan, "queue_only": False}, plan["jobs"]["metacodes"])],
+                         ["t", "nobody"])
+        self.assertEqual(len(fa_board.classified({}, [{"code": "wait"}, {"code": "pass"}])), 1)
+        atomic_json(self.root / "analysis.json", {"autofa_run_dir": str(self.root)})
+        atomic_json(self.root / "detectors.json", [{"name": "pattern"}])
+        with mock.patch.object(batch, "classify_job", return_value=True) as classify_job, \
+                mock.patch.object(batch, "materialize") as materialize, \
+                mock.patch.object(discover, "run_discovery", return_value=self.root):
+            self.assertEqual(batch.execute(None, self.root, plan, lambda stage: None, print), [])
+        self.assertEqual([r["task"] for r in classify_job.call_args.args[3]], ["t"])
+        self.assertEqual([r["task"] for r in materialize.call_args.args[3]], ["t", "nobody"])
+        self.board.process = None
+        atomic_json(self.root / "fa" / "batch.json", {})
+        with self.assertRaisesRegex(ValueError, "没有待分析的失败 Trace"):
+            self.board.start({"jobs": {"metacodes": ["nobody__1"]}, "harness": "claude", "queue_only": True})
+        self.assertEqual(self.board.start({"jobs": {"metacodes": ["nobody__1"]}, "harness": "claude"})["total"], 1)
+
+    def test_batch_records_each_task_s_peer_status_on_the_analysis(self):
+        rows = [{"trial": "t__1", "task": "t", "code": "wait", "queue": True, "peer": "others_pass", "peers": []},
+                {"trial": "n__1", "task": "n", "code": "wait", "queue": False, "peer": "none_pass", "peers": []}]
+        exported = {"dir": self.root, "tasks": ["n", "t"], "trials": ["t__1", "n__1"]}
+        with mock.patch.object(batch, "materialize", return_value=exported), mock.patch.object(batch, "export_peers"), \
+                mock.patch.object(classify, "run_prepared", return_value=1):
+            self.assertFalse(batch.classify_job(None, self.root, "job", rows, "claude", lambda name: None))
+        (directory,) = (self.root / "fa").glob("classify-job-*")
+        self.assertEqual(fa_board.read(directory / "analysis.json")["peer_status"], {"t": "others_pass", "n": "none_pass"})
+
     @unittest.skipUnless(POSIX, "AutoFA 依赖 fcntl")
     @mock.patch("bench.harbor.bench.fa_board.subprocess.Popen")
     @mock.patch("bench.harbor.bench.fa_board.engine_problem", return_value="")
