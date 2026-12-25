@@ -2031,9 +2031,10 @@ of scored attempts on each side, the failure codes on each side with their
 counts, and each failed trial's rationale. The baseline is the `baseline_job`
 of the rerun's job record, or the job named in the dialog. A task's status
 comes from those counts and codes alone: 重跑全部通过, 重跑部分通过, or still
-failing with the same codes, some of the same codes, or different codes. The
-codes compared are the ones the matrix shows, so a person's decision replaces
-the model's. A failure that has no diagnosis yet, or that the reviewer abstained
+failing with the same codes, some of the same codes, or different codes. Codes
+are compared as sets, because the two jobs may have different numbers of
+attempts; the counts per code are shown beside them. The codes compared are
+the ones the matrix shows, so a person's decision replaces the model's. A failure that has no diagnosis yet, or that the reviewer abstained
 on, is shown as 未归因 or 分析器弃权 and is never counted as a code; a task with an
 undiagnosed failure on either side reads 有失败未归因 until it is classified.
 Trials Bench could not score are listed but are no attempt. A rerun is a few

@@ -11,11 +11,13 @@ from pathlib import Path
 from unittest import mock
 
 from bench.harbor.bench import data, fa_board
-from bench.harbor.bench.runner import atomic_json
+from bench.harbor.bench.runner import atomic_json, settings
 from bench.harbor.bench.workbench import Workbench
 from bench.harbor.fa import batch, cli, recheck
+from bench.harbor.store import config as store_config
 from bench.harbor.viewer import server
 from bench.tests.posix_only import POSIX
+from bench.tests.test_harbor_viewer import _job, _trial
 
 CASE = json.loads((Path(__file__).resolve().parent / "fixtures" / "fa_recheck" / "case.json").read_text(encoding="utf-8"))
 
@@ -240,6 +242,49 @@ class FaRecheckTest(unittest.TestCase):
         engine.assert_called_once_with(self.root / "workbench.json", "codex")
         self.assertIn("归因 2 条失败 Trace", out.getvalue())
         self.assertIsInstance(args, argparse.Namespace)
+
+
+class FaRecheckStoredJobsTest(unittest.TestCase):
+    def test_cli_compares_stored_jobs_using_the_baseline_the_record_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "bench"
+            jobs_dir, fa = root / "jobs", root / "fa"
+            jobs_dir.mkdir(parents=True)
+            for job, trials in (("base-job", {"layout__b1": 0.0, "layout__b2": 0.0}),
+                                ("rerun-job", {"layout__r1": 0.0, "layout__r2": 1.0, "added__r1": 0.0})):
+                directory = _job(jobs_dir, job, "provider/model", planned=len(trials))
+                for trial, reward in trials.items():
+                    _trial(directory, trial, reward=reward)
+            atomic_json(jobs_dir / ".bench-runs" / "rerun-job.json", {
+                "name": "rerun-job", "status": "finished", "baseline_job": "base-job", "suite": "suite",
+                "model": "provider/model", "created_at": "2026-12-23T00:00:00+00:00"})
+            analysis = fa / "classify-base-job-20261223-030353"
+            atomic_json(analysis / "analysis.json", {
+                "id": analysis.name, "job": "base-job", "mode": "classify", "status": "finished",
+                "started_at": "2026-12-23T03:03:53+00:00", "finished_at": "2026-12-23T03:10:00+00:00"})
+            (analysis / "classifications.jsonl").write_text("".join(
+                json.dumps({"trial": trial, "task": "layout", "code": "OWN-IF", "abstained": False,
+                            "rationale": "Never measured memory."}) + "\n"
+                for trial in ("layout__b1", "layout__b2")), encoding="utf-8")
+            config = root / "workbench.json"
+            store = store_config.for_workbench(settings(config), config)
+            args = cli.build_parser().parse_args(["recheck", "--job", "rerun-job", "--json"])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(recheck.run(args, root, store, jobs_dir), 0)
+            result = json.loads(out.getvalue())
+            self.assertEqual((result["baseline"], result["summary"], result["unanalysed"]),
+                             ("base-job", {"some_pass": 1, "fail_no_baseline": 1}, {"baseline": 0, "rerun": 2}))
+            layout = next(entry for entry in result["tasks"] if entry["task"] == "layout")
+            self.assertEqual((layout["baseline"]["passes"], layout["baseline"]["attempts"], layout["baseline"]["codes"]),
+                             (0, 2, {"OWN-IF": 2}))
+            self.assertEqual((layout["rerun"]["passes"], layout["rerun"]["attempts"], layout["rerun"]["uncoded"]),
+                             (1, 2, {"unanalysed": 1}))
+            self.assertEqual(layout["code_relation"], "not_analysed")
+            # What the batch worker does when its classification ends.
+            path = recheck.artifact_path(fa, "rerun-job", "base-job")
+            path.unlink()
+            self.assertEqual(recheck.refresh(config, {"rerun": "rerun-job", "baseline": "base-job", "tasks": ["layout"]}), path)
+            self.assertEqual([entry["task"] for entry in fa_board.read(path)["tasks"]], ["layout"])
 
 
 class FaRecheckApiTest(unittest.TestCase):
