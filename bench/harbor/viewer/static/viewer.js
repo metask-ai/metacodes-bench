@@ -3766,10 +3766,117 @@ function resultLocation(value) {
   return h('div', { class: 'muted', text: `作业所在节点 · ${value.result_owner}　详情来源 · ${source}` });
 }
 
+// ------------------------------------------------------------ change rerun
+// A job that reran tasks of a baseline job on another build or other
+// features, beside that baseline. Attempts are shown as counts (通过/有效):
+// with a few attempts per task a percentage or a verdict would overclaim.
+const CHANGE_SELECTS = [['failed', '有未通过的有效尝试的题（默认）'], ['unsolved', '一次都没通过的题'], ['all', '基线作业的全部题']];
+function changeCount(c) {
+  if (!c) return dash();
+  const extra = [c.invalid ? `无效 ${c.invalid}` : null, c.running ? `运行中 ${c.running}` : null].filter(Boolean).join(' · ');
+  return [h('span', { class: 'mono', text: `${c.passed}/${c.valid}` }), extra ? h('span', { class: 'sub', text: extra }) : null];
+}
+function changeSide(title, side) {
+  const m = side.metacodes || {};
+  return h('div', {},
+    h('strong', { text: title + ' ' }), link('#/job/' + encodeURIComponent(side.job), side.job),
+    h('span', { class: 'muted', text: ` · ${side.status || '—'} · metacodes ${m.label || '—'}${m.commit ? ' · commit ' + String(m.commit).slice(0, 12) : ''} · digest ${m.digest || '—'} · 高级功能 ${(side.features || []).join('、') || '无'} · 每题 ${side.attempts ?? '—'} 次` }));
+}
+function changeComparison(cmp) {
+  const rows = cmp.tasks.map((t) => h('tr', {},
+    h('td', { text: t.task }), h('td', { class: 'num' }, changeCount(t.baseline)), h('td', { class: 'num' }, changeCount(t.rerun))));
+  const totals = h('tr', {},
+    h('td', {}, h('strong', { text: `合计（两边都有结果的 ${cmp.totals.tasks_compared} / ${cmp.totals.tasks} 道题）` })),
+    h('td', { class: 'num' }, changeCount(cmp.totals.baseline)), h('td', { class: 'num' }, changeCount(cmp.totals.rerun)));
+  const same = cmp.same_build && cmp.same_features;
+  return h('div', {},
+    h('div', { class: 'panel-body' },
+      changeSide('基线', cmp.baseline), changeSide('重跑', cmp.rerun),
+      cmp.linked ? null : h('div', { class: 'muted', text: '这个基线是本次指定的，不是作业记录的 baseline_job。' }),
+      h('ul', { class: same ? 'flag' : 'muted' }, cmp.notes.map((note) => h('li', { text: note })))),
+    h('div', { class: 'table-scroll' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', { text: '题目' }), h('th', { class: 'num', text: '基线 通过/有效' }), h('th', { class: 'num', text: '重跑 通过/有效' }))),
+      h('tbody', {}, rows, totals))));
+}
+function changeRerunForm(job, catalog, onQueued) {
+  const bundles = catalog.bundles || [];
+  const build = h('select', { 'aria-label': 'metacodes 版本' },
+    h('option', { value: '', text: '当前配置的发行包' }),
+    h('option', { value: 'newest', text: '最近一次 bench build 的版本' }),
+    bundles.map((b) => h('option', { value: b.id, text: `${b.label}${b.commit ? ' · ' + String(b.commit).slice(0, 12) : ''}${b.current ? '（当前配置）' : ''}` })));
+  const baseFeatures = new Set(job.features || []);
+  const boxes = (catalog.features || []).map((f) => {
+    const box = h('input', { type: 'checkbox', value: f.id, checked: baseFeatures.has(f.id) });
+    return [box, h('label', { class: 'key' }, box, f.label + (baseFeatures.has(f.id) ? '（基线已开）' : ''))];
+  });
+  const select = h('select', { 'aria-label': '按基线结果选题' }, CHANGE_SELECTS.map(([value, text]) => h('option', { value, text })));
+  const targets = h('textarea', { rows: 3, cols: 60, 'aria-label': '题目清单',
+    placeholder: `可选：只跑这些题，每行 “评测集 id: 题目, 题目”，例如\n${job.suite || 'terminal-bench-4.1'}: distributed-dedup, heat-pump-warranty` });
+  const attempts = h('input', { type: 'number', min: 1, max: 5, placeholder: String(job.attempts ?? 1), 'aria-label': '每题尝试次数' });
+  const message = h('div', { class: 'muted', role: 'status' });
+  const submit = h('button', { type: 'button', class: 'button primary sm', text: '排队重跑' });
+  submit.addEventListener('click', async () => {
+    // Untouched boxes send no features: the server then runs the baseline's own
+    // list, and says so when one of them is no longer offered here.
+    const payload = { baseline: job.name };
+    const checked = boxes.filter(([box]) => box.checked).map(([box]) => box.value);
+    if (checked.length !== baseFeatures.size || checked.some((id) => !baseFeatures.has(id))) payload.features = checked;
+    if (build.value) payload.build = build.value;
+    if (targets.value.trim()) payload.targets = targets.value;
+    else payload.select = select.value || 'failed';
+    if (attempts.value) payload.attempts = Number(attempts.value);
+    submit.disabled = true;
+    try {
+      const queued = await api('/api/job/rerun-change', payload);
+      message.className = 'muted';
+      message.replaceChildren(`已排队 ${queued.tasks.length} 道题 × ${queued.attempts} 次：metacodes ${queued.rerun.metacodes.label || '—'}（digest ${queued.rerun.metacodes.digest}），高级功能 ${queued.rerun.features.join('、') || '无'}。`,
+        ...(queued.warnings || []).map((w) => h('div', { class: 'flag', text: w })),
+        link('#/profile/' + encodeURIComponent(queued.profile), '查看排队的 Profile'));
+      if (onQueued) onQueued(queued);
+    } catch (error) {
+      // A refusal (the same build and features as the baseline) is the answer, shown in place.
+      message.className = 'flag';
+      message.replaceChildren(error.message);
+    } finally { submit.disabled = false; }
+  });
+  return h('div', { class: 'panel-body' },
+    h('div', { class: 'muted', text: `在另一个 metacodes 版本或另一组高级功能上重跑本作业的题（评测集、模型、执行机器沿用本作业），新作业会记下本作业是它的基线。版本和高级功能都和本作业相同时不会排队。` }),
+    h('div', { class: 'toolbar' }, h('label', {}, 'metacodes 版本 ', build), h('label', {}, '选题 ', select), h('label', {}, '每题次数 ', attempts)),
+    h('div', { class: 'toolbar' }, boxes.map(([, label]) => label)),
+    targets, h('div', { class: 'toolbar' }, submit), message);
+}
+function changeRerunPanel(job, cmp, cmpError) {
+  const reruns = job.change_reruns || [];
+  const canQueue = Boolean(job.metacodes && !job.harness);
+  if ((job.runs || []).length || (!cmp && !cmpError && !reruns.length && !canQueue)) return null;
+  const formSlot = h('div', {});
+  const open = canQueue ? h('button', { type: 'button', class: 'button sm', text: '换版本重跑' }) : null;
+  if (open) open.addEventListener('click', async () => {
+    open.disabled = true;
+    try {
+      const catalog = await api('/api/workbench');
+      formSlot.replaceChildren(catalog.can_run ? changeRerunForm(job, catalog)
+        : h('div', { class: 'panel-body muted', text: '只读模式，不能发起评测' }));
+    }
+    catch (error) { open.disabled = false; setConnection(false, error.message); }
+  });
+  return panel('改动重跑', job.baseline_job ? '与基线逐题对比' : null, h('div', {},
+    cmp ? changeComparison(cmp) : null,
+    cmpError ? h('div', { class: 'panel-body flag', text: '读不到与基线的对比：' + cmpError }) : null,
+    reruns.length ? h('div', { class: 'panel-body' }, '以本作业为基线的重跑：',
+      reruns.flatMap((name) => [link('#/job/' + encodeURIComponent(name), name), ' '])) : null,
+    formSlot), open);
+}
+
 async function renderJob(name) {
   navCurrent('overview');
   const job = await api(withPrice('/api/job?name=' + encodeURIComponent(name)));
   const analyses = Array.isArray(job.fa_analyses) ? job.fa_analyses : [];
+  let comparison = null, comparisonError = null;
+  if (job.baseline_job && !(job.runs || []).length) {
+    try { comparison = await api('/api/job/compare?name=' + encodeURIComponent(job.name)); }
+    catch (error) { comparisonError = error.message; }
+  }
   state.live = job.running;
   $('#title').textContent = job.name;
   crumbs([
@@ -3868,7 +3975,7 @@ async function renderJob(name) {
     state.jobFilter = status;
     redraw();
   });
-  return h('div', {}, metrics, breakdown, panel('概况', null, identity, faLink), faJobPanel(job.name, analyses), panel('逐题结果', `${job.rows.length} 个 trial`, table, csv));
+  return h('div', {}, metrics, breakdown, panel('概况', null, identity, faLink), changeRerunPanel(job, comparison, comparisonError), faJobPanel(job.name, analyses), panel('逐题结果', `${job.rows.length} 个 trial`, table, csv));
 }
 
 const FA_MODE_LABEL = { discover: '探索发现', detect: '检测器扫描', classify: '失败归因' };

@@ -1553,6 +1553,73 @@ console.log(JSON.stringify({ ready: [runTime(ready), waitTime(ready)], caught: [
 """)
         self.assertEqual(result, {"ready": [1385, 42788], "caught": [312, 80], "legacy": 42})
 
+    def test_change_rerun_panel_shows_counts_and_posts_the_chosen_build_and_features(self):
+        result = self._run_js("""
+const side = (job, digest, features) => ({ job, status: 'finished', attempts: 2, features,
+  metacodes: { label: 'dev ' + digest, commit: digest + '0000000000', digest } });
+const cmp = { job: 'bench-new', baseline_job: 'bench-base', linked: true, same_build: false, same_features: true,
+  baseline: side('bench-base', 'aaaa', ['stall_gate']), rerun: side('bench-new', 'bbbb', ['stall_gate']),
+  tasks: [{ task: 'distributed-dedup', baseline: { trials: 2, valid: 2, passed: 1, invalid: 0, running: 0 },
+            rerun: { trials: 5, valid: 4, passed: 3, invalid: 1, running: 0 } },
+          { task: 'new-task', baseline: null, rerun: { trials: 1, valid: 1, passed: 0, invalid: 0, running: 0 } }],
+  totals: { tasks: 2, tasks_compared: 1, baseline: { trials: 2, valid: 2, passed: 1, invalid: 0, running: 0 },
+            rerun: { trials: 5, valid: 4, passed: 3, invalid: 1, running: 0 } },
+  notes: ['只给次数'] };
+const walk = (n, acc = []) => { acc.push(n); for (const c of n.children || []) walk(c, acc); return acc; };
+const job = { name: 'bench-base', suite: 'terminal-bench-4.1', attempts: 2, features: ['stall_gate'],
+  metacodes: { label: 'dev aaaa' }, change_reruns: ['bench-new'] };
+const posted = [];
+ctx.api = async (url, payload) => {
+  posted.push([url, payload]);
+  if (payload && payload.build === 'same') throw new Error('完全相同，测不出任何改动');
+  return { tasks: ['distributed-dedup'], attempts: 2, profile: 'profile-x', warnings: [],
+           rerun: { metacodes: { label: 'git bbbb', digest: 'bbbb' }, features: payload.features || [] } };
+};
+(async () => {
+  const table = vm.runInContext('changeComparison', ctx)(cmp);
+  const panelFor = vm.runInContext('changeRerunPanel', ctx);
+  const baselinePanel = panelFor(job, null, null);
+  const readOnly = panelFor({ ...job, metacodes: null, harness: { label: 'Claude Code' }, change_reruns: [] }, null, null);
+  const joined = panelFor({ ...job, runs: ['a', 'b'] }, cmp, null);
+  const form = vm.runInContext('changeRerunForm', ctx)(job, {
+    bundles: [{ id: 'same', label: 'dev aaaa', current: true }, { id: 'metacodes-git-bbbb', label: 'git bbbb', commit: 'bbbb' }],
+    features: [{ id: 'stall_gate', label: '停滞门' }, { id: 'execute_code', label: 'ExecuteCode' }] });
+  const nodes = walk(form);
+  const [build, select] = nodes.filter((n) => n.tagName === 'select');
+  const boxes = nodes.filter((n) => n.tagName === 'input' && n.attrs.type === 'checkbox');
+  const submit = nodes.find((n) => n.tagName === 'button');
+  const status = nodes.find((n) => n.attrs && n.attrs.role === 'status');
+  const click = async () => { submit.dispatch('click'); await new Promise((r) => setTimeout(r, 0)); };
+  build.value = 'same';
+  await click();
+  const refused = status.textContent;
+  build.value = 'metacodes-git-bbbb';
+  boxes[1].checked = true;
+  nodes.find((n) => n.tagName === 'textarea').value = 'terminal-bench-4.1: distributed-dedup';
+  await click();
+  console.log(JSON.stringify({
+    cells: walk(table).filter((n) => n.tagName === 'td').map((n) => n.textContent),
+    text: table.textContent, baselinePanel: baselinePanel.textContent, readOnly, joined,
+    checked: boxes.map((b) => Boolean(b.checked)), refused, queued: status.textContent, posted }));
+})();
+""")
+        self.assertEqual(result["cells"][:6], ["distributed-dedup", "1/2", "3/4无效 1", "new-task", "—", "0/1"])
+        self.assertEqual(result["cells"][6:], ["合计（两边都有结果的 1 / 2 道题）", "1/2", "3/4无效 1"])
+        for word in ("%", "提升", "退步"):
+            self.assertNotIn(word, result["text"])
+        self.assertIn("digest aaaa", result["text"])
+        self.assertIn("以本作业为基线的重跑：bench-new ", result["baselinePanel"])
+        self.assertIsNone(result["readOnly"])
+        self.assertIsNone(result["joined"])
+        self.assertEqual(result["checked"], [True, True])
+        self.assertEqual(result["refused"], "完全相同，测不出任何改动")
+        self.assertIn("已排队 1 道题 × 2 次", result["queued"])
+        self.assertEqual(result["posted"], [
+            ["/api/job/rerun-change", {"baseline": "bench-base", "build": "same", "select": "failed"}],
+            ["/api/job/rerun-change", {"baseline": "bench-base", "build": "metacodes-git-bbbb",
+                                       "features": ["stall_gate", "execute_code"],
+                                       "targets": "terminal-bench-4.1: distributed-dedup"}]])
+
     def test_login_page_shows_the_exit_code_and_log_of_a_failed_login(self):
         result = self._run_js("""
 ctx.api = async (url) => url === '/api/workbench'

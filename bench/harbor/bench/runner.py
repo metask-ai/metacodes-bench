@@ -770,7 +770,7 @@ class RunManager:
         return resolved, self.bundle_problem(resolved, cfg, executable=selected)
 
     def launch(self, request, *, dry_run=False, frozen=None, profile=None, profile_item=None, pinned=None, bundle=None,
-               harness=None, executable=None):
+               harness=None, executable=None, baseline_job=None):
         """Start one run. `dry_run` only validates (a profile checks every
         dataset before it queues them); `frozen` is a profile's frozen
         bundle, which replaces the configured one, and `profile` names that
@@ -779,7 +779,8 @@ class RunManager:
         elsewhere — another source, or an imported provider at another
         revision — is refused, so one queued run never records an upstream
         other than the one it was checked against. `harness` runs another
-        harness (Claude Code, Codex) at a fixed version instead of a bundle."""
+        harness (Claude Code, Codex) at a fixed version instead of a bundle.
+        `baseline_job` names the job a change rerun is compared with."""
         allowed = {"model", "tasks", "attempts", "concurrency", "auto_concurrency", "dataset", "suite", "executor",
                    "features", "max_tokens"}
         if not isinstance(request, dict) or set(request) - allowed:
@@ -970,6 +971,8 @@ class RunManager:
                 record["profile"] = profile
             if profile_item is not None:
                 record["profile_item"] = profile_item
+            if baseline_job:
+                record["baseline_job"] = baseline_job
             if features:
                 record["features"] = features
             agent_timeout = suites.agent_timeout_multiplier(suite) * (TEAMWORK_TIMEOUT_MULTIPLIER if TEAMWORK in features else 1)
