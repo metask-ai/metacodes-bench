@@ -141,6 +141,91 @@ class FaBoardTest(unittest.TestCase):
         self.assertEqual(priority(failing, flaky, flaky, failing), "P2")
         self.assertEqual(priority((*stable, "invalid", "running"), failing, failing, failing), "P3")
 
+    def test_tuning_queue_is_the_tasks_metacodes_never_passed_and_a_peer_did(self):
+        stable, flaky, failing = ("pass", "pass"), ("pass", "fail"), ("timeout", "partial")
+        results = {  # task: MetaCodes, then the three peers
+            "peer-stable": (failing, stable, failing, failing),
+            "peer-once": (failing, failing, (*failing, "invalid"), flaky),
+            "nobody": (failing, failing, failing, ("fail", "invalid")),
+            "ours-flaky": (flaky, stable, stable, stable),
+            "ours-stable": (stable, failing, failing, failing),
+            "peer-unrun": (failing, stable, stable, ("invalid", "running")),
+        }
+        grades, incomplete = fa_board.grade_tasks([
+            {"task": task, "agent": agent, "status": status}
+            for task, (metacodes, *peers) in results.items()
+            for agent, statuses in zip(fa_board.AGENTS, (*peers, metacodes)) for status in statuses])
+        self.assertEqual({task: (grade["group"], grade["peer"]) for task, grade in grades.items()}, {
+            "peer-stable": ("others_pass", "others_pass"), "peer-once": ("others_pass", "others_pass"),
+            "nobody": ("none_pass", "none_pass"), "ours-flaky": ("flaky", "others_pass"),
+            "ours-stable": ("stable", "none_pass")})
+        self.assertEqual(fa_board.tuning_queue(grades), ["peer-once", "peer-stable"])
+        self.assertEqual(incomplete, {"peer-unrun": ["pi"]})
+        self.assertEqual(fa_board.QUEUE_GROUP, "others_pass")
+        self.assertIn(fa_board.QUEUE_GROUP, [kind for kind, _, _ in triage.GROUPS])
+
+    def test_peer_status_separates_a_passing_peer_from_none_and_from_no_data(self):
+        self.assertEqual(fa_board.peer_status(["fail", "pass", "invalid"]), "others_pass")
+        self.assertEqual(fa_board.peer_status(["fail", "timeout", "partial"]), "none_pass")
+        self.assertEqual(fa_board.peer_status(["invalid", "running"]), "no_data")
+        self.assertEqual(fa_board.peer_status([]), "no_data")
+
+    def failing_board(self):
+        """MetaCodes fails `t` (a peer passed it) and `nobody` (no agent passed it)."""
+        self.views["metacodes"]["rows"][0].update(status="fail")
+        for agent in fa_board.AGENTS:
+            self.views[agent]["rows"].append(run("nobody", "fail", 1))
+        self.wb.fa_analysis.return_value = {"classifications": [], "detectors": []}
+        return self.board.matrix()
+
+    def test_board_marks_the_tuning_queue_and_keeps_tasks_nobody_passed(self):
+        board = self.failing_board()
+        self.assertEqual(board["queue"], ["t"])
+        self.assertEqual({task: (grade["group"], grade["peer"]) for task, grade in board["grades"].items()},
+                         {"t": ("others_pass", "others_pass"), "nobody": ("none_pass", "none_pass")})
+        self.assertEqual({r["task"] for r in board["trials"] if r["agent"] == "metacodes" and r["code"] == "wait"},
+                         {"t", "nobody"})
+
+    @unittest.skipUnless(POSIX, "AutoFA 依赖 fcntl")
+    @mock.patch("bench.harbor.bench.fa_board.subprocess.Popen")
+    @mock.patch("bench.harbor.bench.fa_board.engine_problem", return_value="")
+    def test_batch_limited_to_the_tuning_queue_classifies_only_its_tasks(self, _, popen):
+        popen.return_value.poll.return_value = None
+        self.failing_board()
+        request = {"jobs": {"metacodes": ["t__1", "nobody__1"]}, "harness": "claude", "discover": True}
+        state = self.board.start({**request, "queue_only": True})
+        self.assertEqual((state["total"], state["queue_only"]), (1, True))
+        plan = fa_board.read(self.root / "fa" / "batches" / state["id"] / "plan.json")
+        self.assertEqual([(r["task"], r["code"], r["queue"], r["peer"]) for r in plan["jobs"]["metacodes"]],
+                         [("t", "wait", True, "others_pass"), ("nobody", "wait", False, "none_pass")])
+        self.assertEqual([r["task"] for r in fa_board.classified(plan, plan["jobs"]["metacodes"])], ["t"])
+        self.assertEqual([r["task"] for r in fa_board.classified({**plan, "queue_only": False}, plan["jobs"]["metacodes"])],
+                         ["t", "nobody"])
+        self.assertEqual(len(fa_board.classified({}, [{"code": "wait"}, {"code": "pass"}])), 1)
+        atomic_json(self.root / "analysis.json", {"autofa_run_dir": str(self.root)})
+        atomic_json(self.root / "detectors.json", [{"name": "pattern"}])
+        with mock.patch.object(batch, "classify_job", return_value=True) as classify_job, \
+                mock.patch.object(batch, "materialize") as materialize, \
+                mock.patch.object(discover, "run_discovery", return_value=self.root):
+            self.assertEqual(batch.execute(None, self.root, plan, lambda stage: None, print), [])
+        self.assertEqual([r["task"] for r in classify_job.call_args.args[3]], ["t"])
+        self.assertEqual([r["task"] for r in materialize.call_args.args[3]], ["t", "nobody"])
+        self.board.process = None
+        atomic_json(self.root / "fa" / "batch.json", {})
+        with self.assertRaisesRegex(ValueError, "没有待分析的失败 Trace"):
+            self.board.start({"jobs": {"metacodes": ["nobody__1"]}, "harness": "claude", "queue_only": True})
+        self.assertEqual(self.board.start({"jobs": {"metacodes": ["nobody__1"]}, "harness": "claude"})["total"], 1)
+
+    def test_batch_records_each_task_s_peer_status_on_the_analysis(self):
+        rows = [{"trial": "t__1", "task": "t", "code": "wait", "queue": True, "peer": "others_pass", "peers": []},
+                {"trial": "n__1", "task": "n", "code": "wait", "queue": False, "peer": "none_pass", "peers": []}]
+        exported = {"dir": self.root, "tasks": ["n", "t"], "trials": ["t__1", "n__1"]}
+        with mock.patch.object(batch, "materialize", return_value=exported), mock.patch.object(batch, "export_peers"), \
+                mock.patch.object(classify, "run_prepared", return_value=1):
+            self.assertFalse(batch.classify_job(None, self.root, "job", rows, "claude", lambda name: None))
+        (directory,) = (self.root / "fa").glob("classify-job-*")
+        self.assertEqual(fa_board.read(directory / "analysis.json")["peer_status"], {"t": "others_pass", "n": "none_pass"})
+
     @unittest.skipUnless(POSIX, "AutoFA 依赖 fcntl")
     @mock.patch("bench.harbor.bench.fa_board.subprocess.Popen")
     @mock.patch("bench.harbor.bench.fa_board.engine_problem", return_value="")
@@ -368,11 +453,11 @@ def analysis(fa_dir, analysis_id, mode, status, finished_at, run_dir=None):
         "autofa_run_dir": str(run_dir or f"/runs/{analysis_id}")})
 
 
-def write_trial(job_dir, trial, reward, steps):
+def write_trial(job_dir, trial, reward, steps, task="layout"):
     """A Harbor trial as `db export` materializes it, cut down to what AutoFA and the triage row read."""
     atomic_json(job_dir / trial / "config.json", {"trial_name": trial})
     atomic_json(job_dir / trial / "result.json", {
-        "task_name": "terminal-bench/layout", "trial_name": trial, "verifier_result": {"rewards": {"reward": reward}},
+        "task_name": f"terminal-bench/{task}", "trial_name": trial, "verifier_result": {"rewards": {"reward": reward}},
         "started_at": "2026-12-10T10:00:00Z", "finished_at": "2026-12-10T11:00:00Z",
         "agent_execution": {"started_at": "2026-12-10T10:10:00Z", "finished_at": "2026-12-10T10:40:00Z"}})
     atomic_json(job_dir / trial / "agent" / "trajectory.json", {
@@ -382,7 +467,7 @@ def write_trial(job_dir, trial, reward, steps):
     (job_dir / trial / "verifier" / "reward.txt").write_text(str(reward), encoding="utf-8")
 
 
-def export_two_trials(job, group, tasks, limit, *, store, jobs_dir, out):
+def export_two_trials(job, group, tasks, limit, *, store, jobs_dir, out, once=False):
     work = [{"step_id": 1, "source": "user", "message": "Write /app/output/config.json."},
             {"step_id": 2, "source": "agent", "model_name": "model", "message": "", "tool_calls": [
                 {"tool_call_id": "call_1", "function_name": "Bash", "arguments": {"command": "python solve.py"}}],
@@ -391,7 +476,14 @@ def export_two_trials(job, group, tasks, limit, *, store, jobs_dir, out):
     atomic_json(out / job / "config.json", {"job_name": job, "jobs_dir": "jobs"})
     write_trial(out / job, "layout__cutoff", 0, work)
     write_trial(out / job, "layout__done", 1, work + [closing])
+    if once:
+        write_trial(out / job, "solo__cutoff", 0, work, task="solo")
+        return {"dir": out / job, "tasks": ["layout", "solo"], "trials": ["layout__cutoff", "layout__done", "solo__cutoff"]}
     return {"dir": out / job, "tasks": ["layout"], "trials": ["layout__cutoff", "layout__done"]}
+
+
+def export_with_a_task_run_once(*args, **kwargs):
+    return export_two_trials(*args, **kwargs, once=True)
 
 
 class FaDiscoverTest(unittest.TestCase):
@@ -500,6 +592,64 @@ class FaDiscoverTest(unittest.TestCase):
         self.assertEqual((gap["name"], gap["rating"], gap["n_flagged"], gap["judge"], gap["hits"]),
                          (REQUIREMENT_GAP, "WEAK", 0, None, []))
         self.assertIn(f"{CUT_OFF}：评级 GOOD，命中 1/2（其中失败 1）", output.getvalue())
+
+    @unittest.skipUnless(POSIX, "AutoFA 的数据导入依赖 fcntl")
+    def test_scan_finds_the_trial_of_a_task_the_job_ran_once(self):
+        """AutoFA names the rollout of a task with one run after the task, not the trial."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            analysis(root / "fa", "discover-old-20261217-010000", "discover", "done", "2026-12-17T01:30:00+00:00",
+                     run_dir=AUTOFA_RUN)
+            args = cli.build_parser().parse_args(["detect", "--job", "job"])
+            with mock.patch.dict(os.environ, {"AUTOFA_HOME": str(root / "fa" / "autofa")}), \
+                    mock.patch.object(runner, "export_trials", export_with_a_task_run_once), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(discover.detect(args, root, None, root / "jobs"), 0)
+            (directory,) = (root / "fa").glob("detect-job-*")
+            record = json.loads((directory / "analysis.json").read_text(encoding="utf-8"))
+            cut_off, _gap = json.loads((directory / "detectors.json").read_text(encoding="utf-8"))
+        self.assertEqual((record["status"], record["error"]), ("done", None))
+        self.assertNotIn("unmatched_rollouts", record)
+        self.assertEqual(cut_off["hits"], [{"trial": "layout__cutoff", "task": "layout", "outcome": "fail"},
+                                           {"trial": "solo__cutoff", "task": "solo", "outcome": "fail"}])
+
+    def test_scan_lists_a_rollout_that_is_no_exported_trial_and_keeps_the_rest(self):
+        from autofa.core.sandbox import NullLLM
+
+        function = mock.Mock(scores={})
+        function.name = "detector"
+        items = [{"problem_id": name, "_item_id": f"unknown|unknown|{name}|0", "correct": False}
+                 for name in ("terminal-bench/solo", "pair__a", "terminal-bench/gone", "terminal-bench/gone")]
+        runtime = mock.Mock()
+        runtime.library.functions = [function]
+        runtime.dataset.iter_batches.return_value = [items]
+        tasks = {"solo__x": "solo", "pair__a": "pair", "pair__b": "pair"}
+        rollouts = {"solo__x": "solo__x", "pair__a": "pair__a", "pair__b": "pair__b", "terminal-bench/solo": "solo__x"}
+        scored = [(function, item, True, None) for item in items]
+        with mock.patch("autofa.mcp.tools_eval._iter_scored_items", return_value=scored) as score, \
+                mock.patch("autofa.metrics.association.selected_bucket", return_value="flag"), \
+                mock.patch("autofa.metrics.association.matches_selected_bucket", return_value=True), \
+                mock.patch("autofa.data.outcomes.discovery_is_correct", return_value=False):
+            hits, trials, unmatched = discover.scan(runtime, tasks, rollouts)
+        self.assertIsInstance(score.call_args.kwargs["llm"], NullLLM)
+        self.assertEqual(hits, {"detector": [{"trial": "solo__x", "task": "solo", "outcome": "fail"},
+                                             {"trial": "pair__a", "task": "pair", "outcome": "fail"}]})
+        self.assertEqual(trials, {"unknown|unknown|terminal-bench/solo|0": "solo__x", "unknown|unknown|pair__a|0": "pair__a"})
+        self.assertEqual(unmatched, ["terminal-bench/gone"])
+        record = {}
+        with mock.patch.object(discover, "scan", return_value=(hits, trials, unmatched)), \
+                mock.patch.object(discover, "trial_tasks"), mock.patch.object(classify, "rollout_trials"), \
+                contextlib.redirect_stderr(io.StringIO()) as warning:
+            self.assertEqual(discover.scan_job(runtime, Path("job"), record), (hits, trials))
+        self.assertEqual(record, {"unmatched_rollouts": ["terminal-bench/gone"]})
+        self.assertIn("terminal-bench/gone", warning.getvalue())
+        review = {"claim_hash": "c", "behavior_purity": 1.0, "n_judged": 1, "n_yes": 1, "verdicts": [
+            {"item_id": "unknown|unknown|terminal-bench/gone|0", "verdict": "yes", "rationale": "r"}]}
+        library = {"functions": [{"name": "detector", "scores": {"claim_hash": "c"}}]}
+        with tempfile.TemporaryDirectory() as temp:
+            atomic_json(Path(temp) / "behavior_judge" / "detector.verdict.json", review)
+            reviews = discover.judge_reviews(Path(temp), library, trials)
+        self.assertEqual(reviews["detector"]["verdicts"], [{"trial": None, "verdict": "yes", "rationale": "r"}])
 
     def test_detect_refuses_a_discover_analysis_whose_library_is_gone(self):
         with tempfile.TemporaryDirectory() as temp:
