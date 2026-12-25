@@ -167,6 +167,15 @@ class ModelAndFlagsTest(unittest.TestCase):
             features=["test_integrity", "execute_code", "harnessmm"],
         )
         self.assertEqual(flags[-3:], ["--test-integrity", "--preview=execute_code", "--harnessmm"])
+        for chosen in (["task_verification"], ["task_evidence"], ["task_verification", "task_evidence"]):
+            with self.subTest(chosen=chosen):
+                flags = cmd.metacodes_flags(
+                    provider=None, model="m", disallowed_tools="", reasoning_effort=None, max_tokens=None,
+                    features=chosen,
+                )
+                self.assertEqual(flags[-len(chosen):], ["--preview=" + name for name in chosen])
+                self.assertEqual(cmd.checked_features(chosen), chosen)
+                self.assertEqual({cmd.ADVANCED_FEATURES[name]["group"] for name in chosen}, {"preview"})
         with self.assertRaisesRegex(ValueError, "unknown feature 'bogus'"):
             cmd.metacodes_flags(
                 provider=None, model="m", disallowed_tools="", reasoning_effort=None, max_tokens=None,
