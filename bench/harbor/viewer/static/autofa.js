@@ -1261,6 +1261,146 @@ function start() {
     true,
   );
 }
+const recheckTones = {
+  all_pass: 'pass',
+  some_pass: 'review',
+  fail_same: 'model',
+  fail_overlap: 'model',
+  fail_different: 'harness',
+  fail_new: 'harness',
+};
+function recheckSide(result, entry, name) {
+  const side = entry[name];
+  const parts = [
+    ...Object.entries(side.codes).map(([code, n]) => code + '×' + n),
+    ...Object.entries(side.uncoded).map(([kind, n]) => result.uncoded[kind] + '×' + n),
+  ];
+  const extra = [side.running && '运行中 ' + side.running, side.unscored.length && '无效 ' + side.unscored.length]
+    .filter(Boolean)
+    .join(' · ');
+  const trials = [...side.failures, ...side.unscored].map((f) => {
+    const mark = f.code || result.uncoded[f.kind];
+    const who = f.source === 'manual' ? '人工' : f.kind === 'code' ? '未经人工确认' : '';
+    const text = h('span', 'break', f.rationale || f.brief);
+    return div(
+      'stack',
+      div(
+        'flex wrap',
+        link('/#/job/' + encodeURIComponent(side.job) + '/' + encodeURIComponent(f.trial), f.trial),
+        h('span', 'tag', mark),
+        small([who, side.unscored.includes(f) && f.status + '，不计入比较'].filter(Boolean).join(' · ')),
+      ),
+      (f.rationale || f.brief) && text,
+    );
+  });
+  const outcome = side.attempts ? [bold(side.passes + '/' + side.attempts), ' 通过 · ', parts.join('、') || '无失败'] : ['无有效尝试'];
+  if (!trials.length) return h('td', '', outcome, extra && small(' ' + extra));
+  return h('td', '', h('details', '', h('summary', '', outcome, extra && small(' ' + extra)), trials));
+}
+function recheckTable(result) {
+  const head = h('tr', '', ...['状态', '题目', '基线（通过/有效尝试 · 失败归因）', '重跑（通过/有效尝试 · 失败归因）'].map((t) => h('th', '', t)));
+  const body = result.tasks.map((entry) =>
+    h(
+      'tr',
+      '',
+      h('td', '', color(h('span', 'tag', result.statuses[entry.status]), recheckTones[entry.status] || 'wait')),
+      h('td', 'name break', entry.task),
+      recheckSide(result, entry, 'baseline'),
+      recheckSide(result, entry, 'rerun'),
+    ),
+  );
+  return h('table', 'matrix recheck', h('thead', '', head), h('tbody', '', body));
+}
+async function recheck(rerun = '', baseline = '') {
+  const jobInput = h('input', '');
+  const baseInput = h('input', '');
+  jobInput.placeholder = '重跑作业，如 bench-…';
+  baseInput.placeholder = '基线作业；作业记录了基线时可留空';
+  jobInput.value = rerun;
+  baseInput.value = baseline;
+  const out = div('stack');
+  let harness = board.refresh?.harness || 'claude';
+  const known = h('select', '');
+  known.setAttribute('aria-label', '已有的重跑复核');
+  known.add(new Option('选择已记录的重跑…', ''));
+  known.onchange = () => {
+    if (!known.value) return;
+    [jobInput.value, baseInput.value] = JSON.parse(known.value);
+    show();
+  };
+  async function show() {
+    if (!jobInput.value.trim()) return;
+    out.replaceChildren(small('正在比较…'));
+    try {
+      const params = new URLSearchParams({ job: jobInput.value.trim() });
+      if (baseInput.value.trim()) params.set('baseline', baseInput.value.trim());
+      const result = await api('/api/fa/recheck?' + params);
+      baseInput.value = result.baseline;
+      const waiting = result.unanalysed;
+      const error = small('');
+      const fill = h('input', '');
+      fill.type = 'checkbox';
+      const go = button('btn primary', async () => {
+        go.disabled = true;
+        error.textContent = '正在检查分析引擎是否已登录…';
+        try {
+          board.refresh = await api('/api/fa/recheck', {
+            job: result.rerun,
+            baseline: result.baseline,
+            harness,
+            fill_baseline: fill.checked,
+          });
+          modal.close();
+          render();
+          monitor();
+        } catch (e) {
+          error.textContent = e.message;
+          go.disabled = false;
+        }
+      });
+      const describe = () => {
+        const n = waiting.rerun + (fill.checked ? waiting.baseline : 0);
+        go.textContent = '归因 ' + n + ' 条未归因的失败';
+        go.disabled = !n || board.refresh?.running;
+      };
+      fill.onchange = describe;
+      describe();
+      out.replaceChildren(
+        div('note', result.note),
+        div(
+          'flex wrap',
+          Object.entries(result.summary).map(([status, n]) =>
+            color(h('span', 'tag', result.statuses[status] + ' ' + n + ' 题'), recheckTones[status] || 'wait'),
+          ),
+        ),
+        recheckTable(result),
+        board.can_edit &&
+          (waiting.rerun || waiting.baseline) > 0 &&
+          div(
+            'stack',
+            div('note', '重跑有 ' + waiting.rerun + ' 条、基线有 ' + waiting.baseline + ' 条失败还没有归因。归因会消耗工作台上分析引擎的订阅额度，对照的同题 Trace 沿用基线归因时的那几条。'),
+            waiting.baseline > 0 && h('label', 'discover', fill, '同时归因基线的 ' + waiting.baseline + ' 条'),
+            div('flex wrap', menu('分析引擎', harnesses, harness, (id) => (harness = id)), go),
+            error,
+          ),
+      );
+    } catch (e) {
+      out.replaceChildren(div('pending', e.message));
+    }
+  }
+  popup(
+    '重跑复核 · 与基线逐题对比',
+    div('pad stack', div('flex wrap recheckform', known, jobInput, baseInput, button('btn', show, '比较')), out),
+  );
+  show();
+  try {
+    const { rechecks } = await api('/api/fa/rechecks');
+    for (const r of rechecks) known.add(new Option(r.rerun + ' ← ' + r.baseline, JSON.stringify([r.rerun, r.baseline])));
+    known.hidden = !rechecks.length;
+  } catch (e) {
+    known.hidden = true;
+  }
+}
 function header() {
   const logo = link('/', h('span', 'symbol'), 'AutoFA', h('span', '', 'Bench'));
   logo.className = 'brand';
@@ -1299,6 +1439,7 @@ function header() {
       div(
         'utilities',
         link('/#/fa', '分析记录'),
+        button('quiet', () => recheck(), icon('duel'), '重跑复核'),
         button('quiet', () => load(), icon('reset'), '刷新'),
         theme,
       ),

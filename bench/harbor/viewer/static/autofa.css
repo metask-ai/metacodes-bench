@@ -491,3 +491,9 @@ a{text-decoration:none;color:inherit}
 .m0 .matrix tbody tr>td:last-child{padding:0;width:auto}
 .m0 .matrix tbody tr>td.name:first-child{padding-right:52px}
 }
+.recheck{table-layout:auto}
+.recheck th,.recheck td{padding:8px 10px;vertical-align:top;border-bottom:1px solid var(--border)}
+.recheck summary{cursor:pointer}
+.recheck details .stack{margin-top:8px;gap:4px;font-size:12px}
+.recheckform input{flex:1;min-width:200px;padding:7px 9px;border:1px solid var(--border);border-radius:7px;background:var(--bg);color:var(--ink);font:inherit}
+.recheckform select{width:auto;max-width:100%}

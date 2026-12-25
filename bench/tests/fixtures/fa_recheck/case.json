@@ -1,0 +1,684 @@
+{
+ "record": {
+  "name": "rerun",
+  "status": "finished",
+  "suite": "terminal-bench-4.1",
+  "model": "provider/model",
+  "created_at": "2026-12-23T17:14:56+00:00",
+  "tasks": [
+   "biped-contact-dynamics",
+   "coq-block-bound",
+   "distributed-dedup",
+   "freecad-impeller",
+   "heat-pump-warranty",
+   "lake-temp-glm",
+   "math-eval-grader",
+   "mp-checkpoint-consolidation",
+   "nextjs-performance",
+   "react-lead-form",
+   "vf2-speedup-networkx"
+  ]
+ },
+ "jobs": {
+  "base": [
+   {
+    "task": "distributed-dedup",
+    "trial": "distributed-dedup__b1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "distributed-dedup",
+    "trial": "distributed-dedup__b2",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "distributed-dedup",
+    "trial": "distributed-dedup__b3",
+    "status": "invalid",
+    "cause": "provider: 429",
+    "attempt_number": 3,
+    "turns": 0,
+    "tool_calls": 0
+   },
+   {
+    "task": "coq-block-bound",
+    "trial": "coq-block-bound__b1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "coq-block-bound",
+    "trial": "coq-block-bound__b2",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "freecad-impeller",
+    "trial": "freecad-impeller__b1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "freecad-impeller",
+    "trial": "freecad-impeller__b2",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "heat-pump-warranty",
+    "trial": "heat-pump-warranty__b1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "heat-pump-warranty",
+    "trial": "heat-pump-warranty__b2",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "nextjs-performance",
+    "trial": "nextjs-performance__b1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "nextjs-performance",
+    "trial": "nextjs-performance__b2",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "vf2-speedup-networkx",
+    "trial": "vf2-speedup-networkx__b1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "vf2-speedup-networkx",
+    "trial": "vf2-speedup-networkx__b2",
+    "status": "pass",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "react-lead-form",
+    "trial": "react-lead-form__b1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "react-lead-form",
+    "trial": "react-lead-form__b2",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "biped-contact-dynamics",
+    "trial": "biped-contact-dynamics__b1",
+    "status": "pass",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "biped-contact-dynamics",
+    "trial": "biped-contact-dynamics__b2",
+    "status": "pass",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "math-eval-grader",
+    "trial": "math-eval-grader__b1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "sound-change-cascade",
+    "trial": "sound-change-cascade__b1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   }
+  ],
+  "rerun": [
+   {
+    "task": "distributed-dedup",
+    "trial": "distributed-dedup__r1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "distributed-dedup",
+    "trial": "distributed-dedup__r2",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "coq-block-bound",
+    "trial": "coq-block-bound__r1",
+    "status": "pass",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "coq-block-bound",
+    "trial": "coq-block-bound__r2",
+    "status": "pass",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "freecad-impeller",
+    "trial": "freecad-impeller__r1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "freecad-impeller",
+    "trial": "freecad-impeller__r2",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "heat-pump-warranty",
+    "trial": "heat-pump-warranty__r1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "heat-pump-warranty",
+    "trial": "heat-pump-warranty__r2",
+    "status": "pass",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "nextjs-performance",
+    "trial": "nextjs-performance__r1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "nextjs-performance",
+    "trial": "nextjs-performance__r2",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "vf2-speedup-networkx",
+    "trial": "vf2-speedup-networkx__r1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "vf2-speedup-networkx",
+    "trial": "vf2-speedup-networkx__r2",
+    "status": "timeout",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "react-lead-form",
+    "trial": "react-lead-form__r1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "react-lead-form",
+    "trial": "react-lead-form__r2",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "biped-contact-dynamics",
+    "trial": "biped-contact-dynamics__r1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "biped-contact-dynamics",
+    "trial": "biped-contact-dynamics__r2",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 2,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "math-eval-grader",
+    "trial": "math-eval-grader__r1",
+    "status": "invalid",
+    "cause": "verifier: timeout",
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   },
+   {
+    "task": "mp-checkpoint-consolidation",
+    "trial": "mp-checkpoint-consolidation__r1",
+    "status": "fail",
+    "cause": null,
+    "attempt_number": 1,
+    "turns": 12,
+    "tool_calls": 30
+   }
+  ]
+ },
+ "analyses": {
+  "classify-base-20261223-030353": {
+   "job": "base",
+   "started_at": "2026-12-23T03:03:53+00:00",
+   "classifications": [
+    {
+     "trial": "distributed-dedup__b1",
+     "task": "distributed-dedup",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Finished without measuring memory; the verifier found the memory budget exceeded.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "distributed-dedup__b2",
+     "task": "distributed-dedup",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Ran correctness checks only and never measured the stated budgets before finishing.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "coq-block-bound__b1",
+     "task": "coq-block-bound",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "The proof was unfinished when the run ended.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "coq-block-bound__b2",
+     "task": "coq-block-bound",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "The target lemma was still admitted at the end.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "freecad-impeller__b1",
+     "task": "freecad-impeller",
+     "code": null,
+     "abstained": true,
+     "abstention_reason": "evidence does not single out one cause",
+     "rationale": "",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "freecad-impeller__b2",
+     "task": "freecad-impeller",
+     "code": null,
+     "abstained": true,
+     "abstention_reason": "evidence does not single out one cause",
+     "rationale": "",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "heat-pump-warranty__b1",
+     "task": "heat-pump-warranty",
+     "code": "RSN-INF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Inferred the wrong coverage window from the contract.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "heat-pump-warranty__b2",
+     "task": "heat-pump-warranty",
+     "code": "RSN-CMS",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Misapplied a stated rule to the claim.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "nextjs-performance__b1",
+     "task": "nextjs-performance",
+     "code": "OWN-SAT",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Stopped after partial gains with budget left.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "nextjs-performance__b2",
+     "task": "nextjs-performance",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Shipped without meeting the stated threshold.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "vf2-speedup-networkx__b1",
+     "task": "vf2-speedup-networkx",
+     "code": "OWN-SAT",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Accepted a speedup below the target.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "react-lead-form__b1",
+     "task": "react-lead-form",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "One required field validation was missing.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "math-eval-grader__b1",
+     "task": "math-eval-grader",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "The grader ignored one stated format.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "sound-change-cascade__b1",
+     "task": "sound-change-cascade",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Rule coverage stayed below the requirement.",
+     "citations": [],
+     "peers": []
+    }
+   ]
+  },
+  "classify-rerun-20261224-010000": {
+   "job": "rerun",
+   "started_at": "2026-12-24T01:00:00+00:00",
+   "classifications": [
+    {
+     "trial": "distributed-dedup__r1",
+     "task": "distributed-dedup",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Measured memory, saw it over budget, and could not bring it down before the end.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "distributed-dedup__r2",
+     "task": "distributed-dedup",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Measured memory repeatedly; the final design still exceeded the budget.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "freecad-impeller__r1",
+     "task": "freecad-impeller",
+     "code": "RSN-INF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Derived the blade angle from a wrong assumption.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "freecad-impeller__r2",
+     "task": "freecad-impeller",
+     "code": null,
+     "abstained": true,
+     "abstention_reason": "evidence does not single out one cause",
+     "rationale": "",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "heat-pump-warranty__r1",
+     "task": "heat-pump-warranty",
+     "code": "RSN-INF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Inferred the wrong coverage window again.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "nextjs-performance__r1",
+     "task": "nextjs-performance",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Measured the metric and shipped below the threshold.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "nextjs-performance__r2",
+     "task": "nextjs-performance",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Shipped below the threshold.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "vf2-speedup-networkx__r1",
+     "task": "vf2-speedup-networkx",
+     "code": "TOOL-MT",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Benchmarked with the wrong tool arguments.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "vf2-speedup-networkx__r2",
+     "task": "vf2-speedup-networkx",
+     "code": "TOOL-MT",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Benchmark calls kept failing on arguments.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "react-lead-form__r1",
+     "task": "react-lead-form",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "A required field validation was still missing.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "biped-contact-dynamics__r1",
+     "task": "biped-contact-dynamics",
+     "code": "RSN-CMS",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Misapplied the contact model.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "biped-contact-dynamics__r2",
+     "task": "biped-contact-dynamics",
+     "code": "RSN-CMS",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Misapplied the contact model.",
+     "citations": [],
+     "peers": []
+    },
+    {
+     "trial": "mp-checkpoint-consolidation__r1",
+     "task": "mp-checkpoint-consolidation",
+     "code": "OWN-IF",
+     "abstained": false,
+     "abstention_reason": null,
+     "rationale": "Left one checkpoint format unsupported.",
+     "citations": [],
+     "peers": []
+    }
+   ]
+  }
+ },
+ "peers": {
+  "classify-base-20261223-030353": {
+   "react-lead-form__b1": [
+    {
+     "agent": "codex",
+     "job": "codex-job",
+     "trial": "react-lead-form__c1",
+     "status": "pass"
+    },
+    {
+     "agent": "pi",
+     "job": "pi-job",
+     "trial": "react-lead-form__gone",
+     "status": "fail"
+    }
+   ],
+   "math-eval-grader__b1": [
+    {
+     "agent": "codex",
+     "job": "codex-job",
+     "trial": "math-eval-grader__c1",
+     "status": "pass"
+    }
+   ]
+  }
+ },
+ "expected": {
+  "coq-block-bound": "all_pass",
+  "heat-pump-warranty": "some_pass",
+  "distributed-dedup": "fail_same",
+  "nextjs-performance": "fail_overlap",
+  "vf2-speedup-networkx": "fail_different",
+  "biped-contact-dynamics": "fail_new",
+  "freecad-impeller": "fail_no_code",
+  "react-lead-form": "fail_not_analysed",
+  "mp-checkpoint-consolidation": "fail_no_baseline",
+  "math-eval-grader": "no_scored_rerun",
+  "lake-temp-glm": "not_rerun"
+ }
+}

@@ -376,18 +376,7 @@ class Board:
         trials = [r for r in trials if r["task"] in grades]
         patterns = load_results(self.wb, trials)
         taxonomy = load_fa_taxonomy()
-        overrides = read(self.root / "reviews.json") if self.root else {}
-        for r in trials:
-            apply_revision(r, read(revision_path(self.root, r["job"], r["trial"])) if self.root else {})
-            override = decided_code(overrides.get(r["job"], {}).get(r["trial"]), r["revision"])
-            r["code"], r["source"] = classify_row(r, taxonomy, override)
-            r["needs_review"] = r["source"] in AWAITING_HUMAN
-            category = taxonomy.get(r["code"], {}).get("category", r["code"])
-            r["scannable"] = (
-                category not in ("env", "running")
-                and not environment(r)
-                and (r["status"] != "invalid" or bool(r["turns"] or r["tool_calls"]))
-            )
+        self.label(trials, taxonomy)
         reason = ""
         if not grades:
             reason = "还没有四个 Agent 都跑出有效结果的题目"
@@ -414,6 +403,20 @@ class Board:
             "blocked": reason,
             "refresh": self.status(),
         }
+
+    def label(self, trials, taxonomy):
+        overrides = read(self.root / "reviews.json") if self.root else {}
+        for r in trials:
+            apply_revision(r, read(revision_path(self.root, r["job"], r["trial"])) if self.root else {})
+            override = decided_code(overrides.get(r["job"], {}).get(r["trial"]), r["revision"])
+            r["code"], r["source"] = classify_row(r, taxonomy, override)
+            r["needs_review"] = r["source"] in AWAITING_HUMAN
+            category = taxonomy.get(r["code"], {}).get("category", r["code"])
+            r["scannable"] = (
+                category not in ("env", "running")
+                and not environment(r)
+                and (r["status"] != "invalid" or bool(r["turns"] or r["tool_calls"]))
+            )
 
     def preview(self, job, trial, critical):
         detail = self.wb.trial(job, trial)
@@ -530,4 +533,87 @@ class Board:
                     stderr=subprocess.STDOUT,
                     start_new_session=True,
                 )
+            return {**state, "results": []}
+
+    def queue(self, jobs, discover, harness, suite, model, recheck=None, config=None):
+        """Record a batch as the running one. The caller holds `self.lock`."""
+        problem = engine_problem(config or self.wb.manager.config_path, harness)
+        if problem:
+            raise ValueError(problem)
+        batch = uuid.uuid4().hex
+        plan = {"jobs": jobs, "discover": discover, "harness": harness}
+        state = {
+            "id": batch,
+            "running": True,
+            "stage": "准备分析",
+            "suite": suite,
+            "model": model,
+            "harness": harness,
+            "total": sum(r["code"] == "wait" for rows in jobs.values() for r in rows),
+            "analyses": [],
+        }
+        if recheck:
+            plan["recheck"] = state["recheck"] = recheck
+        atomic_json(self.root / "batches" / batch / "plan.json", plan)
+        atomic_json(self.root / "batch.json", state)
+        return state
+
+    def spawn(self, batch):
+        with (self.root / "batches" / batch / "worker.log").open("wb") as log:
+            self.process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "bench.harbor.fa.batch",
+                    str(self.wb.manager.config_path.absolute()),
+                    batch,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+
+    def recheck(self, rerun, baseline=None, tasks=None):
+        from bench.harbor.fa import recheck
+
+        if not self.root:
+            raise ValueError("没有分析目录")
+        return recheck.build(self, rerun, baseline, [t for t in (tasks or "").split(",") if t])
+
+    def rechecks(self):
+        from bench.harbor.fa import recheck
+
+        return {"rechecks": recheck.listed(self), "refresh": self.status()}
+
+    def recheck_start(self, payload):
+        if not self.wb.can_launch:
+            raise ValueError("当前工作台为只读模式")
+        state = self.recheck_queue(payload)
+        self.spawn(state["id"])
+        return state
+
+    def recheck_queue(self, payload, config=None):
+        """Record the batch that classifies what a rerun's comparison still lacks."""
+        from bench.harbor.fa import recheck
+
+        if not self.root:
+            raise ValueError("没有分析目录")
+        harness = payload.get("harness")
+        if harness not in HARNESSES:
+            raise ValueError("未知的分析引擎")
+        tasks = payload.get("tasks") or []
+        if not isinstance(tasks, list):
+            raise ValueError("无效的题目范围")
+        with self.lock:
+            if self.batch().get("running"):
+                raise ValueError("已有分析在运行")
+            comparison = recheck.build(self, payload.get("job"), payload.get("baseline"), tasks)
+            jobs = recheck.plan_jobs(self, comparison, payload.get("fill_baseline") is True)
+            if not jobs:
+                raise ValueError("没有待归因的失败 Trace")
+            scope = {"rerun": comparison["rerun"], "baseline": comparison["baseline"],
+                     "tasks": [entry["task"] for entry in comparison["tasks"]]}
+            state = self.queue(jobs, False, harness, comparison["suite"], comparison["model"], scope, config)
+            recheck.save(self.root, comparison)
             return {**state, "results": []}
