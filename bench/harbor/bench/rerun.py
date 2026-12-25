@@ -41,25 +41,38 @@ COUNT_KEYS = ("trials", "valid", "passed", "invalid", "running")
 # ------------------------------------------------------------------ targets
 
 
+def _target_line(raw: str) -> str:
+    """A line without its `#` comment, list bullet and Markdown backticks."""
+    return raw.split("#", 1)[0].replace("`", "").strip().lstrip("-*").strip()
+
+
 def parse_targets(text: Any) -> Dict[str, List[str]]:
     """Task names per suite from a target list, the format a metacodes PR
-    declares its targets in:
+    declares its targets in (the `- targets:` lines of its "Bench targets"
+    section), or the same as a block:
+
+        - targets: `terminal-bench-4.1`: `distributed-dedup`, `heat-pump-warranty`
 
         targets:
           terminal-bench-4.1: distributed-dedup, heat-pump-warranty
           swe-bench-pro: some-task
 
     One line per suite, `<suite id>: <task>, <task> ...` (commas or spaces).
-    A leading `targets:` (alone or before the first entry), list bullets,
-    blank lines and `#` comments are ignored. A line without `<suite>:` names
-    tasks of whichever suite the list is used for (key "")."""
+    List bullets, Markdown backticks, blank lines and `#` comments are
+    ignored. When some line is `targets: <suite>: ...`, only such lines are
+    read, so the whole section or body of a PR can be given as it is;
+    otherwise every line is an entry, and one without `<suite>:` names tasks
+    of whichever suite the list is used for (key "")."""
     if not isinstance(text, str) or len(text) > MAX_TARGET_TEXT:
         raise ValueError(f"targets 必须是文本（不超过 {MAX_TARGET_TEXT // 1024}KB）")
+    lines = [(number, _target_line(raw)) for number, raw in enumerate(text.splitlines(), 1)]
+    keyed = [(number, line[len("targets:"):].strip()) for number, line in lines if line.lower().startswith("targets:")]
+    if any(line for _, line in keyed):
+        lines = keyed
+    else:
+        lines = [(number, line) for number, line in lines if not line.lower().startswith("targets:")]
     found: Dict[str, List[str]] = {}
-    for number, raw in enumerate(text.splitlines(), 1):
-        line = raw.split("#", 1)[0].strip().lstrip("-*").strip()
-        if line.lower().startswith("targets:"):
-            line = line[len("targets:"):].strip()
+    for number, line in lines:
         if not line:
             continue
         suite, sep, names = line.partition(":")

@@ -1573,7 +1573,7 @@ ctx.api = async (url, payload) => {
   posted.push([url, payload]);
   if (payload && payload.build === 'same') throw new Error('完全相同，测不出任何改动');
   return { tasks: ['distributed-dedup'], attempts: 2, profile: 'profile-x', warnings: [],
-           rerun: { metacodes: { label: 'git bbbb', digest: 'bbbb' }, features: payload.features } };
+           rerun: { metacodes: { label: 'git bbbb', digest: 'bbbb' }, features: payload.features || [] } };
 };
 (async () => {
   const table = vm.runInContext('changeComparison', ctx)(cmp);
@@ -1615,10 +1615,9 @@ ctx.api = async (url, payload) => {
         self.assertEqual(result["refused"], "完全相同，测不出任何改动")
         self.assertIn("已排队 1 道题 × 2 次", result["queued"])
         self.assertEqual(result["posted"], [
-            ["/api/job/rerun-change", {"baseline": "bench-base", "features": ["stall_gate"], "build": "same",
-                                       "select": "failed"}],
-            ["/api/job/rerun-change", {"baseline": "bench-base", "features": ["stall_gate", "execute_code"],
-                                       "build": "metacodes-git-bbbb",
+            ["/api/job/rerun-change", {"baseline": "bench-base", "build": "same", "select": "failed"}],
+            ["/api/job/rerun-change", {"baseline": "bench-base", "build": "metacodes-git-bbbb",
+                                       "features": ["stall_gate", "execute_code"],
                                        "targets": "terminal-bench-4.1: distributed-dedup"}]])
 
     def test_login_page_shows_the_exit_code_and_log_of_a_failed_login(self):

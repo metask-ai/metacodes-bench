@@ -2551,18 +2551,28 @@ that rerun would measure nothing. The queued item and every job it launches
 carry `baseline_job`, the baseline's name; a later plain rerun of that item
 keeps it.
 
-A target list is the block a metacodes PR declares its targets in, one line
-per suite; the rerun takes the line of the baseline's suite:
+A target list is what a metacodes PR declares in its "Bench targets" section,
+one `targets` line per suite; the rerun takes the line of the baseline's
+suite. Both forms are read:
+
+```text
+- targets: `terminal-bench-4.1`: `distributed-dedup`, `heat-pump-warranty`
+- targets: `swe-bench-pro`: `some-task`      # other suites are ignored for this baseline
+```
 
 ```text
 targets:
   terminal-bench-4.1: distributed-dedup, heat-pump-warranty
-  swe-bench-pro: some-task          # other suites are ignored for this baseline
 ```
 
-Names are separated by commas or spaces; `targets:`, list bullets, blank lines
-and `#` comments are ignored; a line without `<suite>:` names tasks of the
-baseline's suite.
+Names are separated by commas or spaces; list bullets, Markdown backticks,
+blank lines and `#` comments are ignored. When some line is
+`targets: <suite>: …`, only such lines are read, so the whole section or PR
+body can be given as it is
+(`gh pr view <n> --json body -q .body | metacodes-bench rerun --job <baseline> --build <commit> --targets -`).
+Otherwise every line is an entry, and a line without `<suite>:` names tasks
+of the baseline's suite. The section's `switch: --preview=<name>` is not
+read: pass it as `--add-feature <name>`.
 
 `GET /api/job/compare?name=<job>` (`&baseline=<job>` to compare with a job
 other than the recorded `baseline_job`; the job page shows it under 改动重跑)

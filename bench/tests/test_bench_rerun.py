@@ -56,6 +56,22 @@ class TargetListTest(unittest.TestCase):
         self.assertEqual(rerun.target_tasks('targets: terminal-bench-4.1: distributed-dedup', 'terminal-bench-4.1'),
                          ['distributed-dedup'])
 
+    def test_the_bench_targets_section_of_a_pr_can_be_given_as_it_is(self):
+        body = ('## Evidence\n\n- `zig build`: ok\n\n## Bench targets\n\n'
+                '<!-- 可选: 只有由评测失败引出的改动才填 -->\n\n'
+                '- targets: `terminal-bench-4.1`: `distributed-dedup`, `heat-pump-warranty`\n'
+                '- targets: `swe-bench-pro`: `a-task`\n'
+                '- failure: `premature_stop` — 没验证就交付\n'
+                '- baseline: job `bench-20261221-175944-eed9f5`; analysis `none`\n'
+                '- switch: `--preview=task_evidence`\n'
+                '- rerun: `not yet rerun`\n')
+        self.assertEqual(rerun.parse_targets(body), {
+            'terminal-bench-4.1': ['distributed-dedup', 'heat-pump-warranty'], 'swe-bench-pro': ['a-task']})
+        self.assertEqual(rerun.target_tasks(body, 'terminal-bench-4.1'), ['distributed-dedup', 'heat-pump-warranty'])
+        # The unfilled template names no task.
+        with self.assertRaisesRegex(ValueError, '题目名无效'):
+            rerun.parse_targets('- targets: `<suite>`: `<task>`, `<task>`\n- failure: `unknown`\n')
+
     def test_bare_lines_name_tasks_of_the_suite_the_list_is_used_for(self):
         self.assertEqual(rerun.target_tasks('distributed-dedup\nheat-pump-warranty, cad-model\n', 'terminal-bench-4.1'),
                          ['distributed-dedup', 'heat-pump-warranty', 'cad-model'])

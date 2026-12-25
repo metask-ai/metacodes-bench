@@ -3816,7 +3816,11 @@ function changeRerunForm(job, catalog, onQueued) {
   const message = h('div', { class: 'muted', role: 'status' });
   const submit = h('button', { type: 'button', class: 'button primary sm', text: '排队重跑' });
   submit.addEventListener('click', async () => {
-    const payload = { baseline: job.name, features: boxes.filter(([box]) => box.checked).map(([box]) => box.value) };
+    // Untouched boxes send no features: the server then runs the baseline's own
+    // list, and says so when one of them is no longer offered here.
+    const payload = { baseline: job.name };
+    const checked = boxes.filter(([box]) => box.checked).map(([box]) => box.value);
+    if (checked.length !== baseFeatures.size || checked.some((id) => !baseFeatures.has(id))) payload.features = checked;
     if (build.value) payload.build = build.value;
     if (targets.value.trim()) payload.targets = targets.value;
     else payload.select = select.value || 'failed';
