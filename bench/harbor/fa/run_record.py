@@ -17,6 +17,10 @@ MEANINGS = {
     "output_tokens": "Cut off: the agent reached its output token limit.",
     "context_length": "Cut off: the conversation no longer fit the model's context window.",
     "budget": "Cut off: the run spent its cost budget.",
+    "unexecuted_tool_call": "Not cut off, and not a decision by the model to stop: the model's last reply was a tool "
+                            "call, but its text arrived inside the reasoning. The harness did not recognize or "
+                            "execute it, took the reply as empty and ended the run. A null tool means the model "
+                            "left out the call's opening tag.",
     "empty_reply": "Not cut off: the model returned a reply with neither text nor a tool call, and the harness "
                    "accepted it as the final answer.",
     "completed": "Not cut off: the agent gave its final answer by itself.",
@@ -32,7 +36,11 @@ INSTRUCTIONS = (
     "cause: when the run was cut off, inspect the trace for what consumed the turns or time, such as repeated failed "
     "attempts, an abandoned approach or slow commands, and attribute the failure to that; if the run was still making "
     "sound progress and no earlier error explains the shortfall, say so and abstain. When it was not cut off, do not "
-    "cite a limit as a possible cause. Causal claims and citations still come from the trace."
+    "cite a limit as a possible cause. When ended_by is unexecuted_tool_call, the run ended because the call shown in "
+    "unexecuted_tool_call was never executed while the model was still working: attribute the ending to that lost call, "
+    "not to the model stopping early, giving up or only partially completing the task. Find it with search_trace, using a "
+    "line of its text; it is in the reasoning of the trace's last event, which is the critical event to cite. Earlier lost calls that the run recovered from did not end it. Causal claims "
+    "and citations still come from the trace."
 )
 
 
@@ -42,10 +50,12 @@ def describe(trial_dir: Path) -> Dict[str, Any]:
     result = data.read_json(trial_dir / "result.json") or {}
     config = data.read_json(trial_dir / "config.json") or {}
     ended_by = data.run_end(row)
+    lost_call = data.unexecuted_tool_call(data.read_json(trial_dir / "agent" / "trajectory.json"))
     configured = ((config.get("agent") or {}).get("kwargs") or {}).get("max_turns")
     return {
         "ended_by": ended_by,
         "meaning": MEANINGS[ended_by],
+        "unexecuted_tool_call": lost_call,
         "stop_reason": row["stop_reason"],
         "exception": row["exception"],
         "exception_message": str((result.get("exception_info") or {}).get("exception_message") or "")[:MESSAGE_CHARACTERS],

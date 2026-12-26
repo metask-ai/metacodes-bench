@@ -63,6 +63,7 @@ const runEnds = {
   output_tokens: '达到输出 Token 上限，被截断',
   context_length: '超出上下文窗口，被截断',
   budget: '用完成本预算，被截断',
+  unexecuted_tool_call: '未被截断，最后一次工具调用混进思考内容、没有执行',
   empty_reply: '未被截断，模型返回空回复后结束',
   completed: '未被截断，Agent 自行结束',
   unrecorded: '未记录截断',

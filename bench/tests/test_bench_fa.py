@@ -672,6 +672,9 @@ class FaPeersTest(unittest.TestCase):
             ({"status": "timeout", "exception": "AgentTimeoutError"}, "timeout"),
             ({"stop_reason": "teamwork_budget_exhausted"}, "budget"),
             ({"stop_reason": "end_turn", "empty_final": True}, "empty_reply"),
+            ({"stop_reason": "end_turn", "empty_final": True,
+              "symptoms": ["ended_without_action", "unexecuted_tool_call"]}, "unexecuted_tool_call"),
+            ({"stop_reason": "max_turns", "symptoms": ["unexecuted_tool_call"]}, "max_turns"),
             ({"stop_reason": "end_turn"}, "completed"),
             ({"exception": "RuntimeError", "stop_reason": "end_turn"}, "other"),
             ({}, "unrecorded"),
@@ -679,6 +682,46 @@ class FaPeersTest(unittest.TestCase):
         ]
         self.assertEqual([data.run_end({"status": "fail", **row}) for row, _ in rows], [end for _, end in rows])
         self.assertLessEqual({end for _, end in rows if end}, set(run_record.MEANINGS))
+
+    def test_run_record_shows_the_tool_call_lost_in_the_final_reasoning(self):
+        def leaked(command, mark="｜DSML｜"):
+            return (f'Check the goal first.</think>\n\n<{mark} calls>\n<{mark} invoke name="Bash">\n'
+                    f'<{mark} parameter name="command" string="true">{command}</{mark} parameter>')
+
+        def step(number, reasoning, message="", command=None):
+            calls = [{"tool_call_id": f"c{number}", "function_name": "Bash", "arguments": {"command": command}}]
+            return {"step_id": number, "source": "agent", "message": message, "reasoning_content": reasoning,
+                    "tool_calls": calls if command else []}
+
+        recovered = [step(1, leaked("ls")), step(2, "Send it again.", command="ls")]
+        lost = {
+            "lost": ([*recovered, step(3, leaked("coqtop"))], "Bash"),
+            "lost_other_mark": ([*recovered, step(3, leaked("coqtop", "｜｜DSML｜｜"))], "Bash"),
+            "lost_without_opening": ([*recovered, step(3, "coqtop < a.v</｜DSML｜ parameter>")], None),
+        }
+        ended_otherwise = {
+            "recovered": [*recovered, step(3, "All goals closed.", "Done.")],
+            "reasoning_only": [*recovered, step(3, "Still thinking about")],
+            "mentioned": [*recovered, step(3, leaked("coqtop") + "\nThat markup is only an example")],
+            "announced": [*recovered, step(3, "", "Let me test this next.")],
+            "executed": [*recovered, step(3, leaked("coqtop"), command="coqtop")],
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            def record(name, steps):
+                write_trial(Path(temp), name, 0, steps)
+                return run_record.describe(Path(temp) / name)
+
+            for name, (steps, tool) in lost.items():
+                with self.subTest(name):
+                    found = record(name, steps)
+                    self.assertEqual((found["ended_by"], found["unexecuted_tool_call"]["tool"]),
+                                     ("unexecuted_tool_call", tool))
+                    self.assertIn("coqtop", found["unexecuted_tool_call"]["text"])
+            for name, steps in ended_otherwise.items():
+                with self.subTest(name):
+                    found = record(name, steps)
+                    self.assertNotEqual(found["ended_by"], "unexecuted_tool_call")
+                    self.assertIsNone(found["unexecuted_tool_call"])
 
     def test_long_peer_traces_are_paged_without_losing_steps(self):
         traces = peers.PeerTraces(Path(), [{"agent": "pi"}])

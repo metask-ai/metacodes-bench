@@ -2644,6 +2644,7 @@ stored (stored trials are recomputed automatically when the rules change):
 |---|---|---|
 | `trajectory_missing` | 没有留下轨迹 | more than one model request, but at most one turn and no tool call in the trajectory: the run was stopped and its steps were not kept |
 | `ended_without_action` | 最后无动作结束 | the last agent step has neither text nor a tool call, as when a reply spent its whole output limit on reasoning |
+| `unexecuted_tool_call` | 工具调用未执行 | the last agent step has neither text nor a tool call, and its reasoning ends with the closing tag of a DeepSeek DSML tool call: the harness did not recognize the call and ended the run |
 | `slow_first_reply` | 首轮生成过长 | the first model request generated for at least 2 minutes and for at least 25% of the agent phase |
 | `ended_after_edit` | 改完未验证 | the last tool call edits a file (`Write`, `Edit`, `apply_patch`, `cat >` and the like): nothing ran after the last change |
 | `missing_dependency` | 缺依赖 | a tool result contains `command not found`, `No module named` or `ModuleNotFoundError` |
