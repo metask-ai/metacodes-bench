@@ -82,6 +82,10 @@ ADVANCED_FEATURES = {
                       "label": "不写注释约束与编辑检查"},
     "harnessmm": {"group": "preview", "flag": "--harnessmm",
                   "label": "HarnessMM 决策复用与回调证书"},
+    "task_verification": {"group": "preview", "flag": "--preview=task_verification",
+                          "label": "任务跑通验证命令才能完成"},
+    "task_evidence": {"group": "preview", "flag": "--preview=task_evidence",
+                      "label": "任务关闭要有依据、改判要有理由"},
     # An entry, not a flag of the headless run: the trial runs the task
     # through `metacodes teamwork run` (see teamwork_run_command).
     "teamwork": {"group": "preview", "flag": "--preview=teamwork", "entry": True,

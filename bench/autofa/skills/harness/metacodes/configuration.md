@@ -21,7 +21,7 @@ unknown flags and missing values exit 2; bad `--permission`,
 | `--reasoning-effort` | `none`…`max` | Thinking budget |
 | `--permission` | `default`, `acceptEdits`, `auto`, `dontAsk`, `bypassPermissions` | Denied calls |
 | `--allowed-tools`, `--disallowed-tools` | Headless removes exact bare denied names from the schema | Missing tools |
-| `preview`, `--preview=<f>` | e.g. `execute_code`, `comment_guard` | Extra tools/rules |
+| `preview`, `--preview=<f>` | e.g. `execute_code`, `comment_guard`, `task_verification`, `task_evidence` | Extra tools/rules |
 | `--stall-gate`, `--verification-final-gate`, `--requirement-ledger`, `--test-integrity`, `--delivery-cadence` | Opt-in gates | Host-injected nudges |
 | `mcpServers`, `.mcp.json`, `~/.claude.json` | MCP sources, state root first | Tool inventory |
 | `model_prices` | USD/M tokens; unknown models at Sonnet fallback rates | `cost_usd` accuracy |

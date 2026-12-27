@@ -2064,7 +2064,9 @@ flag to every trial of the profile: the run gates
 (`--requirement-ledger`), `test_integrity` (`--test-integrity`),
 `delivery_cadence` (`--delivery-cadence`) and `stall_gate` (`--stall-gate`),
 and the preview features `execute_code` (`--preview=execute_code`),
-`comment_guard` (`--preview=comment_guard`) and `harnessmm` (`--harnessmm`).
+`comment_guard` (`--preview=comment_guard`), `harnessmm` (`--harnessmm`),
+`task_verification` (`--preview=task_verification`) and `task_evidence`
+(`--preview=task_evidence`). The last two can be on separately or together.
 `ADVANCED_FEATURES` in `bench/harbor/command.py` is the list. The
 profile and each of its runs record the chosen names (`features`), and the
 run passes them to the adapter as `--ak features=<names>`. An unknown name is
