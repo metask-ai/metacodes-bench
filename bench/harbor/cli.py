@@ -387,6 +387,73 @@ def render_run(record):
     print("Bench 工作台：" + record["url"])
 
 
+def _build_line(side):
+    metacodes = side.get("metacodes") or {}
+    commit = (metacodes.get("commit") or "")[:12]
+    return (f"{metacodes.get('label') or '—'}" + (f" · commit {commit}" if commit else "") +
+            f" · digest {metacodes.get('digest') or '—'} · 高级功能 " + ("、".join(side.get("features") or []) or "无"))
+
+
+def render_change_rerun(value, url):
+    print(f"已排队：{len(value['tasks'])} 道题 × {value['attempts']} 次（{value['suite']} · {value['model']} · {value['executor']}）")
+    print("基线作业 " + value["baseline_job"] + "：" + _build_line(value["baseline"]))
+    print("这次重跑：" + _build_line(value["rerun"]))
+    print("题目：" + "、".join(value["tasks"]))
+    for warning in value.get("warnings") or []:
+        print("注意：" + warning)
+    print("Bench 工作台：" + url.rstrip("/") + value["url"])
+    print("作业启动后用 metacodes-bench compare --job <新作业名> 看和基线的逐题对比")
+
+
+def _count_cell(counts):
+    if not counts:
+        return "—"
+    extra = "".join(f" +{counts[key]}{label}" for key, label in (("invalid", "无效"), ("running", "运行中")) if counts[key])
+    return f"{counts['passed']}/{counts['valid']}{extra}"
+
+
+def render_comparison(value):
+    print(f"基线 {value['baseline_job']}（{value['baseline'].get('status')}）：" + _build_line(value["baseline"]))
+    print(f"重跑 {value['job']}（{value['rerun'].get('status')}）：" + _build_line(value["rerun"]))
+    if not value["linked"]:
+        print("（这个基线是本次指定的，不是作业记录的 baseline_job）")
+    width = max([len(entry["task"]) for entry in value["tasks"]] + [4])
+    print(f"{'题目'.ljust(width)}  基线 通过/有效  →  重跑 通过/有效")
+    for entry in value["tasks"]:
+        print(f"{entry['task'].ljust(width)}  {_count_cell(entry['baseline'])}  →  {_count_cell(entry['rerun'])}")
+    totals = value["totals"]
+    print(f"两边都有结果的 {totals['tasks_compared']} / {totals['tasks']} 道题合计：{_count_cell(totals['baseline'])}  →  "
+          f"{_count_cell(totals['rerun'])}")
+    for note in value["notes"]:
+        print("· " + note)
+
+
+def change_rerun_payload(args, parser):
+    if len(args.job) != 1:
+        parser.error("bench rerun 需要且只要一个 --job（基线作业）")
+    if sum(bool(value) for value in (args.task, args.targets, args.select)) > 1:
+        parser.error("--task、--targets、--select 只能用一个")
+    payload = {"baseline": args.job[0]}
+    if args.build:
+        payload["build"] = args.build
+    if args.features is not None:
+        payload["features"] = [name.strip() for name in args.features.split(",") if name.strip()]
+    if args.add_feature:
+        payload["add_features"] = [name.strip() for value in args.add_feature for name in value.split(",") if name.strip()]
+    if args.task:
+        payload["tasks"] = args.task
+    elif args.targets:
+        payload["targets"] = sys.stdin.read() if str(args.targets) == "-" else \
+            args.targets.expanduser().read_text(encoding="utf-8")
+    elif args.select:
+        payload["select"] = args.select
+    if args.attempts is not None:
+        payload["attempts"] = args.attempts
+    if args.executor:
+        payload["executor"] = args.executor
+    return payload
+
+
 def render_open(value):
     print("Bench 工作台：" + value["url"])
 
@@ -508,7 +575,7 @@ def main(argv=None):
         return fa_main(argv[1:])
     parser = argparse.ArgumentParser(prog="metacodes-bench", description="查看评测、打开工作台，在页面选择任务和模型运行 Bench。")
     parser.add_argument("action", nargs="?", default="open",
-                        choices=["open", "info", "list", "run", "stop", "prepare", "pull", "setup", "db", "sync", "provider",
+                        choices=["open", "info", "list", "run", "rerun", "compare", "stop", "prepare", "pull", "setup", "db", "sync", "provider",
                                  "build", "monitor", "share", "trace", "score-primary", "import-primary"])
     parser.add_argument("db_command", nargs="?", choices=DB_COMMANDS + PROVIDER_COMMANDS,
                         help="bench db 的子命令（status、import、export、migrate）或 bench provider 的子命令（add、list、remove、probe）")
@@ -538,7 +605,17 @@ def main(argv=None):
                         help="trace：把卡片交给本机 metacodes 分析（不调用工具），可指定模型")
     parser.add_argument("--dataset", action="append", default=[], metavar="SUITE=DIR",
                         help="已生成的本地 Harbor 数据集目录（harbor-local 评测集）")
-    parser.add_argument("--attempts", type=int, default=1)
+    parser.add_argument("--attempts", type=int, help="每题尝试次数（run 默认 1；rerun 默认沿用基线作业的）")
+    parser.add_argument("--build", help="rerun：这次用的 metacodes 版本：工作台列出的版本 id、commit 前缀（至少 7 位）或 newest"
+                        "（最近一次 bench build 的版本）；省略时用当前配置的发行包")
+    parser.add_argument("--add-feature", action="append", default=[], metavar="NAME",
+                        help="rerun：在基线作业的高级功能之外再开这些，可重复或逗号分隔（--features 则整组替换）")
+    parser.add_argument("--targets", type=Path, metavar="FILE",
+                        help="rerun：题目清单文件（- 读标准输入），每行 `<评测集 id>: 题目, 题目`，只取基线作业评测集的那一行")
+    parser.add_argument("--select", choices=["failed", "unsolved", "all"],
+                        help="rerun 没有给 --task/--targets 时按基线结果选题：failed（默认，有未通过的有效尝试）、"
+                        "unsolved（一次都没通过）、all（基线的全部题）")
+    parser.add_argument("--baseline", metavar="JOB", help="compare：和这个作业对比（默认用作业记录的 baseline_job）")
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--features", help="run：高级功能，逗号分隔；空字符串表示不开；省略时开启页面默认勾选的门控")
     parser.add_argument("--wait", action="store_true", help="等待评测结束后返回结果和工作台链接")
@@ -722,7 +799,29 @@ def main(argv=None):
                 finally:
                     local.close()
             return 0
+        if args.action == "compare":
+            if len(args.job) != 1:
+                parser.error("bench compare 需要且只要一个 --job（重跑出来的作业）")
+            client = client or running_service(root, config, jobs_dir, store)
+            if client:
+                query = {"name": args.job[0], **({"baseline": args.baseline} if args.baseline else {})}
+                value = client.request("api/job/compare?" + urllib.parse.urlencode(query))
+            else:
+                local = open_local(store, jobs_dir)
+                try:
+                    value = local.job_comparison(args.job[0], args.baseline)
+                finally:
+                    local.close()
+                if value is None:
+                    raise ValueError("no such job")
+            show(value, args.json, render_comparison)
+            return 0
+        if args.action == "rerun":
+            payload = change_rerun_payload(args, parser)
         client = client or ensure_service(args, root, config, jobs_dir, store)
+        if args.action == "rerun":
+            show(client.request("api/job/rerun-change", payload), args.json, render_change_rerun, client.url)
+            return 0
         if args.action == "run":
             workbench = client.request("api/workbench")
             suite_id = args.suite or workbench.get("default_suite") or suites.DEFAULT_SUITE
@@ -732,7 +831,8 @@ def main(argv=None):
                 if not tasks:
                     parser.error("bench run 需要 --task（该评测集没有推荐样例），可重复选择几道题")
             model = args.model or workbench.get("default_model")
-            payload = {"model": model, "tasks": tasks, "attempts": args.attempts, "concurrency": args.concurrency}
+            payload = {"model": model, "tasks": tasks, "attempts": 1 if args.attempts is None else args.attempts,
+                       "concurrency": args.concurrency}
             if args.suite:
                 payload["suite"] = args.suite
             if args.executor:
