@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,7 +18,7 @@ import yaml
 
 from bench.harbor.bench import data
 from bench.harbor.bench.runner import atomic_json
-from bench.harbor.fa import runner
+from bench.harbor.fa import classify, runner
 
 RATINGS = ("OUTSTANDING", "GOOD", "OK", "WEAK")
 
@@ -72,9 +73,14 @@ def rerun(job_dir: Path, library: Path):
     return runtime, ratings
 
 
-def scan(runtime, tasks: Dict[str, str]) -> Tuple[Dict[str, List[Dict[str, str]]], Dict[str, str]]:
+def scan(runtime, tasks: Dict[str, str], rollouts: Dict[str, str],
+         ) -> Tuple[Dict[str, List[Dict[str, str]]], Dict[str, str], List[str]]:
     """Run each detector of the runtime's library on each of its trials. Return the
-    trials each detector flags, and the trial behind every AutoFA item id."""
+    trials each detector flags, the trial behind every AutoFA item id, and the
+    AutoFA rollout ids that name no exported trial.
+
+    AutoFA names a rollout after its task when the job ran that task once and
+    after its trial otherwise; `rollouts` maps both forms to the trial."""
     from autofa.core.sandbox import NullLLM
     from autofa.data.outcomes import discovery_is_correct
     from autofa.mcp import tools_eval
@@ -84,14 +90,20 @@ def scan(runtime, tasks: Dict[str, str]) -> Tuple[Dict[str, List[Dict[str, str]]
     flagging = {function.name: selected_bucket(function.scores) for function in functions}
     hits: Dict[str, List[Dict[str, str]]] = {function.name: [] for function in functions}
     trials: Dict[str, str] = {}
+    unmatched: List[str] = []
     pairs = ((function, item) for batch in runtime.dataset.iter_batches() for item in batch for function in functions)
     for function, item, label, _error in tools_eval._iter_scored_items(pairs, workers=1, llm=NullLLM()):
-        trial = str(item["problem_id"])
+        rollout = str(item["problem_id"])
+        trial = rollouts.get(rollout)
+        if trial not in tasks:
+            if rollout not in unmatched:
+                unmatched.append(rollout)
+            continue
         trials[item["_item_id"]] = trial
         if matches_selected_bucket(label, flagging[function.name]):
             hits[function.name].append({"trial": trial, "task": tasks[trial],
                                         "outcome": "pass" if discovery_is_correct(item) else "fail"})
-    return hits, trials
+    return hits, trials, unmatched
 
 
 def trial_tasks(job_dir: Path) -> Dict[str, str]:
@@ -123,7 +135,7 @@ def judge_reviews(run_dir: Path, library: Dict[str, Any], trials: Dict[str, str]
             continue
         reviews[function["name"]] = {
             "adherence": number(review["behavior_purity"]), "n_judged": review["n_judged"], "n_yes": review["n_yes"],
-            "verdicts": [{"trial": trials[verdict["item_id"]],
+            "verdicts": [{"trial": trials.get(verdict["item_id"]),
                           "verdict": verdict["verdict"] if verdict["verdict"] in ("yes", "no") else "uncertain",
                           "rationale": verdict["rationale"]} for verdict in review["verdicts"]],
         }
@@ -181,6 +193,17 @@ def recorded(directory: Path) -> Iterator[Dict[str, Any]]:
         atomic_json(path, {**analysis, **changes, "finished_at": runner.utc_now().isoformat()})
 
 
+def scan_job(runtime, job_dir: Path, record: Dict[str, Any]):
+    """Scan an exported job. A rollout AutoFA names that is not one of the job's
+    trials is left out of the hits and listed on the analysis record."""
+    hits, trials, unmatched = scan(runtime, trial_tasks(job_dir), classify.rollout_trials(job_dir))
+    if unmatched:
+        record["unmatched_rollouts"] = unmatched
+        print(f"警告：AutoFA 的 {len(unmatched)} 条记录对不上导出的 trial，已从命中列表中略去：{'、'.join(unmatched)}",
+              file=sys.stderr)
+    return hits, trials
+
+
 def summarize(directory: Path, entries: List[Dict[str, Any]]) -> None:
     if not entries:
         print("没有产出检测器")
@@ -210,7 +233,7 @@ def run_discovery(root, job, exported, group, rounds, workers, harness):
         run = explore(exported["dir"], rounds, workers, harness)
         run_dir = run.run_dir()
         record["autofa_run_dir"] = str(run_dir)
-        hits, trials = scan(load_runtime_from_run(run), trial_tasks(exported["dir"]))
+        hits, trials = scan_job(load_runtime_from_run(run), exported["dir"], record)
         library = json.loads((run_dir / "library.json").read_text(encoding="utf-8"))
         entries = detector_entries(library, hits, judge_reviews(run_dir, library, trials))
         atomic_json(directory / "detectors.json", entries)
@@ -237,7 +260,7 @@ def run_detection(root, job, exported, group, source, library):
     with recorded(directory) as record:
         runtime, ratings = rerun(exported["dir"], library)
         record["autofa_run_dir"] = str(runtime.run.run_dir())
-        hits, _trials = scan(runtime, trial_tasks(exported["dir"]))
+        hits, _trials = scan_job(runtime, exported["dir"], record)
         entries = detector_entries(runtime.library.to_dict(), hits, {})
         for entry in entries:
             entry["rating"] = ratings[entry["name"]]

@@ -8,7 +8,7 @@ import threading
 import uuid
 from collections import defaultdict
 
-from bench.harbor.bench import data
+from bench.harbor.bench import data, triage
 from bench.harbor.bench.runner import ACTIVE, atomic_json, worker_lock_held
 from bench.harbor.store import ingest
 
@@ -20,6 +20,9 @@ LOGIN_COMMANDS = {"claude": "claude auth login", "codex": "codex login"}
 ENGINE_CHECK_TIMEOUT_S = 30
 UNCODED = ("review", "env")
 AWAITING_HUMAN = ("autofa", "claude", "rule", "missing")
+# The triage group that makes up the tuning queue: MetaCodes has no passing
+# attempt and at least one other agent has one.
+QUEUE_GROUP = "others_pass"
 PROVIDER_OUTAGES = {
     "provider:rate_limit",
     "provider:overloaded",
@@ -147,10 +150,27 @@ def task_priority(levels):
     return "P1" if stable_peers else "P2"
 
 
+def peer_status(statuses):
+    """What the other agents' attempts at a task say about it: one of them passed
+    (`others_pass`), they ran and none passed (`none_pass`), or none has a valid
+    attempt (`no_data`). The first two are the triage groups of the same name."""
+    valid = [status for status in statuses if status in data.VALID]
+    if "pass" in valid:
+        return "others_pass"
+    return "none_pass" if valid else "no_data"
+
+
+def tuning_queue(grades):
+    """The tasks to tune MetaCodes on: it never passed and another agent did."""
+    return [task for task, grade in grades.items() if grade["group"] == QUEUE_GROUP]
+
+
 def grade_tasks(trials):
     scored = defaultdict(lambda: {agent: [] for agent in AGENTS})
+    attempts = defaultdict(lambda: {agent: [] for agent in AGENTS})
     for row in trials:
         statuses = scored[row["task"]][row["agent"]]
+        attempts[row["task"]][row["agent"]].append(row)
         if row["status"] in data.VALID:
             statuses.append(row["status"])
     grades, incomplete = {}, {}
@@ -160,8 +180,11 @@ def grade_tasks(trials):
             incomplete[task] = missing
             continue
         levels = {agent: pass_level(statuses) for agent, statuses in by_agent.items()}
+        others = [row for agent, rows in attempts[task].items() if agent != BASELINE for row in rows]
         grades[task] = {
             "priority": task_priority(levels),
+            "group": triage.classify(attempts[task][BASELINE], others)["kind"],
+            "peer": peer_status([row["status"] for row in others]),
             "agents": {
                 agent: {"level": levels[agent], "passes": statuses.count("pass"), "scored": len(statuses)}
                 for agent, statuses in by_agent.items()
@@ -227,7 +250,13 @@ def engine_problem(config, harness):
     return f"{name} 暂不可用：{reason or check.stderr.strip()[-300:]}"
 
 
-def confirmed_jobs(trials, chosen, discover):
+def classified(plan, rows):
+    """The rows of a batch plan to classify: the pending ones, and when the plan
+    is limited to the tuning queue only those of its tasks."""
+    return [r for r in rows if r["code"] == "wait" and (not plan.get("queue_only") or r.get("queue"))]
+
+
+def confirmed_jobs(trials, chosen, discover, queue=()):
     if not isinstance(chosen, dict) or not all(isinstance(names, list) for names in chosen.values()):
         raise ValueError("无效的分析范围")
     analysable = {
@@ -236,20 +265,24 @@ def confirmed_jobs(trials, chosen, discover):
         if row["code"] == "wait" or (discover and row["scannable"])
     }
     references = reference_traces(trials)
+    queue = set(queue)
     jobs = {}
     for job, names in chosen.items():
         rows = [analysable.get((job, name)) for name in names if isinstance(name, str)]
         if len(rows) != len(names) or len(set(names)) != len(names) or None in rows:
             raise ValueError("评测数据已变化，请刷新后重新确认")
-        if rows:
-            jobs[job] = [
+        jobs[job] = []
+        for row in rows:
+            peers = [peer for agent, peer in references[row["task"]].items() if agent != row["agent"]]
+            jobs[job].append(
                 {
                     **{k: row[k] for k in ("trial", "task", "code")},
-                    "peers": [peer for agent, peer in references[row["task"]].items() if agent != row["agent"]],
+                    "queue": row["task"] in queue,
+                    "peer": peer_status([peer["status"] for peer in peers]),
+                    "peers": peers,
                 }
-                for row in rows
-            ]
-    return jobs
+            )
+    return {job: rows for job, rows in jobs.items() if rows}
 
 
 class Board:
@@ -407,6 +440,7 @@ class Board:
             "sources": sources,
             "trials": trials,
             "grades": grades,
+            "queue": tuning_queue(grades),
             "incomplete": incomplete,
             "patterns": patterns,
             "taxonomy": taxonomy,
@@ -496,15 +530,18 @@ class Board:
             harness = payload.get("harness")
             if harness not in HARNESSES:
                 raise ValueError("未知的分析引擎")
-            jobs = confirmed_jobs(board["trials"], payload.get("jobs"), discover)
-            if not any(r["code"] != "pass" for rows in jobs.values() for r in rows):
+            queue_only = payload.get("queue_only") is True
+            jobs = confirmed_jobs(board["trials"], payload.get("jobs"), discover, board["queue"])
+            plan = {"jobs": jobs, "discover": discover, "harness": harness, "queue_only": queue_only}
+            total = sum(len(classified(plan, rows)) for rows in jobs.values())
+            if not total and not (discover and any(r["code"] != "pass" for rows in jobs.values() for r in rows)):
                 raise ValueError("没有待分析的失败 Trace")
             problem = engine_problem(self.wb.manager.config_path, harness)
             if problem:
                 raise ValueError(problem)
             batch = uuid.uuid4().hex
-            plan = self.root / "batches" / batch / "plan.json"
-            atomic_json(plan, {"jobs": jobs, "discover": discover, "harness": harness})
+            path = self.root / "batches" / batch / "plan.json"
+            atomic_json(path, plan)
             state = {
                 "id": batch,
                 "running": True,
@@ -512,11 +549,12 @@ class Board:
                 "suite": board["suite"],
                 "model": board["model"],
                 "harness": harness,
-                "total": sum(r["code"] == "wait" for rows in jobs.values() for r in rows),
+                "total": total,
+                "queue_only": queue_only,
                 "analyses": [],
             }
             atomic_json(self.root / "batch.json", state)
-            with (plan.parent / "worker.log").open("wb") as log:
+            with (path.parent / "worker.log").open("wb") as log:
                 self.process = subprocess.Popen(
                     [
                         sys.executable,

@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from bench.harbor.bench import data
-from bench.harbor.bench.fa_board import read
+from bench.harbor.bench.fa_board import classified, read
 from bench.harbor.bench.runner import acquire_worker_lock, atomic_json, release_worker_lock, settings
 from bench.harbor.fa import classify, discover, peers, runner
 from bench.harbor.store import config as store_config
@@ -47,7 +47,8 @@ def classify_job(store, root, job, rows, harness, started):
     try:
         exported = materialize(store, directory / "input", job, rows)
         export_peers(store, directory, rows)
-        classify.update(directory, tasks=exported["tasks"], trials=exported["trials"])
+        classify.update(directory, tasks=exported["tasks"], trials=exported["trials"],
+                        peer_status={row["task"]: row["peer"] for row in rows if "peer" in row})
         if classify.run_prepared(directory, job, 2, harness) != 0:
             return False
         with (directory / "classifications.jsonl").open(encoding="utf-8") as result:
@@ -64,7 +65,7 @@ def execute(store, root, plan, progress, started):
     failures = []
     jobs = plan["jobs"]
     harness = plan["harness"]
-    pending = {job: [r for r in rows if r["code"] == "wait"] for job, rows in jobs.items()}
+    pending = {job: classified(plan, rows) for job, rows in jobs.items()}
     pending = {job: rows for job, rows in pending.items() if rows}
     for i, (job, rows) in enumerate(pending.items(), 1):
         progress(f"{runner.HARNESSES[harness]} 归因 · 作业 {i}/{len(pending)}")

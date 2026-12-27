@@ -51,6 +51,12 @@ const priorities = {
   P2: 'MetaCodes 未稳定通过，其他都没有稳定通过',
   P3: 'MetaCodes 稳定通过',
 };
+const groups = {
+  others_pass: ['调优队列', 'harness', 'MetaCodes 没有通过，至少一个对照 Agent 通过过'],
+  none_pass: ['谁都没过', 'review', '四个 Agent 都没有通过，先查题目和判分'],
+  flaky: ['不稳定', 'env', 'MetaCodes 通过过，但不是每次都过'],
+  stable: ['稳定通过', 'pass', 'MetaCodes 每次有效尝试都通过'],
+};
 const findingSources = {
   autofa: 'AutoFA 归因',
   claude: 'Claude Code 修订',
@@ -202,15 +208,16 @@ function popup(text, content, short = false) {
   modal.scrollTop = 0;
 }
 function emptyScope() {
-  return { priority: new Set(), levels: agents.map(() => new Set()) };
+  return { priority: new Set(), group: new Set(), levels: agents.map(() => new Set()) };
 }
-const scoped = () => scope.priority.size > 0 || scope.levels.some((set) => set.size);
+const scoped = () => scope.priority.size > 0 || scope.group.size > 0 || scope.levels.some((set) => set.size);
 const levelOf = (task, a) => board.grades[task].agents[agents[a]].level;
 const allows = (set, value) => !set.size || set.has(value);
 function gradedTasks(facet) {
   return Object.keys(board.grades).filter(
     (task) =>
       (facet === 'priority' || allows(scope.priority, board.grades[task].priority)) &&
+      (facet === 'group' || allows(scope.group, board.grades[task].group)) &&
       scope.levels.every((set, a) => facet === a || allows(set, levelOf(task, a))),
   );
 }
@@ -533,9 +540,22 @@ function priorityCards() {
     }),
   );
 }
+function groupFilters() {
+  const tasks = gradedTasks('group');
+  return div(
+    'facetrow',
+    h('span', 'actor', '对照结论'),
+    Object.entries(groups).map(([id, [name, tone, text]]) => {
+      const b = facet(scope.group, id, name, tone, tasks.filter((task) => board.grades[task].group === id).length);
+      b.title = text;
+      return b;
+    }),
+  );
+}
 function levelFilters() {
   return div(
     'facets',
+    groupFilters(),
     gradeColumns.map((a) => {
       const tasks = gradedTasks(a);
       return div(
@@ -596,7 +616,14 @@ function gradeTable() {
     return h(
       'tr',
       '',
-      h('td', 'name', h('span', 'level ' + grade.priority, grade.priority), task),
+      h(
+        'td',
+        'name',
+        h('span', 'level ' + grade.priority, grade.priority),
+        task,
+        ' ',
+        ['others_pass', 'none_pass'].includes(grade.group) && tag(groups[grade.group][1], groups[grade.group][0]),
+      ),
       cells,
       h('td', 'ratio', bold(waiting), ' 条'),
     );
@@ -624,6 +651,7 @@ function grading() {
 }
 function scopeText() {
   const parts = [...scope.priority].sort();
+  if (scope.group.size) parts.push([...scope.group].map((id) => groups[id][0]).join('或'));
   scope.levels.forEach((set, a) => {
     if (set.size) parts.push(names[a] + ' ' + [...set].map((id) => levels[id][0]).join('或'));
   });
@@ -1178,12 +1206,23 @@ function start() {
   const error = small('');
   const checkbox = h('input', '');
   checkbox.type = 'checkbox';
+  const queue = new Set(board.queue);
+  const queueOnly = h('input', '');
+  queueOnly.type = 'checkbox';
+  queueOnly.checked = !scoped() && queue.size > 0;
+  const queueText = h('span', '');
   const chosenTraces = () => traces.filter((r) => chosen.has(r.a));
-  const targets = () => chosenTraces().filter((r) => r.code === 'wait' || (checkbox.checked && r.scannable));
+  const pending = (r) => r.code === 'wait' && (!queueOnly.checked || queue.has(r.task));
+  const targets = () => chosenTraces().filter((r) => pending(r) || (checkbox.checked && r.scannable));
   const launch = button('btn primary', submit, '确认开始分析');
   function describe() {
     const items = chosenTraces(),
-      n = count('wait', items);
+      n = items.filter(pending).length,
+      left = count('wait', items) - n,
+      nobody = items.filter((r) => r.code === 'wait' && board.grades[r.task].group === 'none_pass').length;
+    queueText.textContent =
+      '只归因调优队列：MetaCodes 没有通过、至少一个对照 Agent 通过过的题' +
+      (left ? '。范围内另有 ' + left + ' 条待分析记录不归因' + (nobody ? '，其中 ' + nobody + ' 条属于谁都没过的题' : '') : '');
     checkbox.disabled = !canDiscover(items);
     if (checkbox.disabled) checkbox.checked = false;
     launch.disabled = !targets().some((r) => r.code !== 'pass');
@@ -1194,7 +1233,7 @@ function start() {
     hint.textContent =
       '探索会额外调用 ' + engine() + '。选取成功和失败样本较充足的一份作业探索一轮，再将检测器应用到其他作业。';
   }
-  checkbox.onchange = describe;
+  checkbox.onchange = queueOnly.onchange = describe;
   async function submit() {
     launch.disabled = true;
     error.textContent = '正在检查 ' + engine() + ' 是否已登录…';
@@ -1207,6 +1246,7 @@ function start() {
         profiles: profileIds(),
         jobs,
         discover: checkbox.checked,
+        queue_only: queueOnly.checked,
         harness,
       });
       modal.close();
@@ -1237,6 +1277,7 @@ function start() {
       h('h3', '', board.suite + ' · ' + board.model),
       div('note', '题目范围：' + scopeText() + ' · ' + gradedTasks().length + ' 题'),
       div('stack', small('分析哪些 Agent 的 Trace'), agentChoices),
+      h('label', 'discover', queueOnly, queueText),
       h(
         'label',
         'stack',
