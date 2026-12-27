@@ -146,6 +146,8 @@ def make_handler(workbench: Workbench, public_url=None):
                 payload = json.loads(self.rfile.read(length))
                 if path == "/api/fa/start" and isinstance(payload, dict):
                     self.send_json(workbench.fa_board.start(payload), 202)
+                elif path == "/api/fa/recheck" and isinstance(payload, dict):
+                    self.send_json(workbench.fa_board.recheck_start(payload), 202)
                 elif path == "/api/fa/review" and isinstance(payload, dict):
                     self.send_json(workbench.fa_board.review(payload))
                 elif path == "/api/fa/continue" and isinstance(payload, dict):
@@ -326,6 +328,13 @@ def make_handler(workbench: Workbench, public_url=None):
                     self.send_json(workbench.fa_board.matrix(query.get("suite"), query.get("model"), query))
                 except ValueError as exc:
                     self.send_json({"error": str(exc)}, 400)
+            elif path == "/api/fa/recheck":
+                try:
+                    self.send_json(workbench.fa_board.recheck(query.get("job"), query.get("baseline"), query.get("tasks")))
+                except ValueError as exc:
+                    self.send_json({"error": str(exc)}, 400)
+            elif path == "/api/fa/rechecks":
+                self.send_json(workbench.fa_board.rechecks())
             elif path == "/api/fa/steps":
                 self.send_found(workbench.fa_board.preview(query.get("job"), query.get("trial"), query.get("step")),
                                 "no such trial")
