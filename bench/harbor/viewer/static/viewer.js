@@ -10,6 +10,7 @@ const ORDER = ['pass', 'partial', 'fail', 'timeout', 'invalid', 'running'];
 const SYMPTOMS = {
   trajectory_missing: ['没有留下轨迹', '有多次模型请求，但轨迹里没有工具调用：运行被提前终止，过程没有记录下来'],
   ended_without_action: ['最后无动作结束', '最后一轮既没有回复正文也没有工具调用，常见于输出达到上限时全部用在了思考上'],
+  unexecuted_tool_call: ['工具调用未执行', '最后一轮的工具调用混进了思考内容，harness 没有识别和执行，按空回复结束了运行'],
   slow_first_reply: ['首轮生成过长', '第一个模型请求生成了 2 分钟以上，且占 agent 用时的 25% 以上'],
   ended_after_edit: ['改完未验证', '最后一次工具调用是修改文件，之后没有再运行任何命令'],
   missing_dependency: ['缺依赖', '工具输出里出现 command not found 或 No module named'],

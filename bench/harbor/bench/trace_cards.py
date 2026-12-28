@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 SYMPTOMS = {
     "trajectory_missing": "没有留下轨迹",
     "ended_without_action": "最后无动作结束",
+    "unexecuted_tool_call": "工具调用未执行",
     "slow_first_reply": "首轮生成过长",
     "ended_after_edit": "改完未验证",
     "missing_dependency": "缺依赖",
